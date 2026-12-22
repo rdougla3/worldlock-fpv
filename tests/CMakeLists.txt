@@ -1,0 +1,48 @@
+add_executable(test_sei_codec test_sei_codec.cpp)
+target_link_libraries(test_sei_codec PRIVATE ar_fpv_sei_codec ar_fpv_interfaces)
+add_test(NAME test_sei_codec COMMAND test_sei_codec)
+
+add_executable(test_camera_and_pyramid test_camera_and_pyramid.cpp)
+target_link_libraries(test_camera_and_pyramid PRIVATE
+  ar_fpv_camera_models
+  ar_fpv_occlusion_static
+  ar_fpv_pad_calibrator
+  ar_fpv_interfaces
+)
+add_test(NAME test_camera_and_pyramid COMMAND test_camera_and_pyramid)
+
+add_executable(test_pose_spline test_pose_spline.cpp)
+target_link_libraries(test_pose_spline PRIVATE
+  ar_fpv_pose_buffer
+  ar_fpv_compositor
+  ar_fpv_interfaces
+)
+add_test(NAME test_pose_spline COMMAND test_pose_spline)
+
+add_test(NAME milestone1_replay_benchmark COMMAND ar_fpv_replay_runner)
+
+if(AR_FPV_ENABLE_VULKAN)
+  add_executable(test_vulkan_multiview_gpu test_vulkan_multiview_gpu.cpp)
+  target_link_libraries(test_vulkan_multiview_gpu PRIVATE
+    ar_fpv_compositor
+    ar_fpv_camera_models
+    ar_fpv_presenter_drm
+    ar_fpv_interfaces
+  )
+  add_test(NAME test_vulkan_multiview_gpu COMMAND test_vulkan_multiview_gpu)
+
+  if(FFMPEG_FOUND)
+    add_executable(test_milestone2_nvenc_vulkan_loopback test_milestone2_nvenc_vulkan_loopback.cpp)
+    target_link_libraries(test_milestone2_nvenc_vulkan_loopback PRIVATE
+      ar_fpv_interfaces
+      ar_fpv_pose_buffer
+      ar_fpv_camera_models
+      ar_fpv_sei_codec
+      ar_fpv_compositor
+      ar_fpv_capture_stamper
+      ar_fpv_transport_sei
+    )
+    add_test(NAME test_milestone2_nvenc_vulkan_loopback COMMAND test_milestone2_nvenc_vulkan_loopback)
+    add_test(NAME milestone2_loopback_720p120 COMMAND ar_fpv_loopback_profiler)
+  endif()
+endif()

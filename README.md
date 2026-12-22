@@ -1,0 +1,34 @@
+# AR FPV Drone System (`ar_fpv`)
+
+Real-time **Video-See-Through Augmented Reality First-Person View (AR FPV)** C++20 monorepo targeting **≤ 30 ms** glass-to-glass latency (`720p120` / `1080p90–120`), exact exposure-midpoint pose stamping (`t_exp_mid_us`) over H.265 `PREFIX_SEI_NUT`, and 4-face `2×2` tilted-frustum `VK_KHR_multiview` + Kannala-Brandt ray-LUT compositing with static mesh depth occlusion.
+
+## Documentation
+
+1. **[docs/ar_fpv_source_of_truth.md](docs/ar_fpv_source_of_truth.md)** — **Authoritative normative specification** (replace-in-place active decisions, budgets, 116-byte `FramePoseHeader` wire layout, `ENU/FLU/RDF` frame contracts, and C++20 modular interfaces).
+2. **[docs/ar_fpv_design_doc.md](docs/ar_fpv_design_doc.md)** — Architectural rationale, prior-art landscape, trade-off matrices, and post-MVP evolution seams.
+3. **[docs/milestone_tasks.md](docs/milestone_tasks.md)** — Sequential task roadmap grouped by milestone with live current-position indicator.
+
+## Quickstart on Ubuntu 24.04 LTS (`noble`)
+
+### 1. Install C++20, Vulkan, DRM & Codec Dev Dependencies
+```bash
+./scripts/bootstrap_ubuntu_24_04.sh
+```
+
+### 2. Configure, Build & Run Milestone 1 + Milestone 2 Hardware Loopback Tests
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/sim/replay_runner/ar_fpv_replay_runner
+./build/sim/loopback_profiler/ar_fpv_loopback_profiler          # 1280x720 @ 120 Hz headless
+./build/sim/loopback_profiler/ar_fpv_loopback_profiler --1080p  # 1920x1080 @ 120 Hz headless
+./build/sim/loopback_profiler/ar_fpv_loopback_profiler --window --frames 360  # Live 120 Hz X11 window
+```
+
+### 3. Bootstrap Milestone 3 Outdoor SITL Stack (ROS 2 Jazzy + PX4 + Isaac Sim 6.0.1 + Pegasus 6.0)
+```bash
+./scripts/bootstrap_milestone3_ros2_apt.sh        # 1-time sudo apt install of ROS 2 Jazzy
+./scripts/setup_milestone3_sitl_userspace.sh      # User-space install of PX4 v1.14.3, Isaac Sim 6.0.1 & Pegasus 6.0
+source ./scripts/env_milestone3_sitl.sh           # Activates UDPv4 Fast-DDS + RTX Real-Time isaac_run
+```
