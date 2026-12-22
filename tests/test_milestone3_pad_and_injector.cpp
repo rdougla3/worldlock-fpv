@@ -147,7 +147,9 @@ void ensure_arena_artifacts_generated() {
     const std::string cmd =
         "python3 \"" + std::string(AR_FPV_SOURCE_DIR) +
         "/sim/isaac_pegasus/outdoor_arena_builder.py\" >/dev/null";
-    (void)std::system(cmd.c_str());
+    if (std::system(cmd.c_str()) != 0) {
+      std::fprintf(stderr, "[WARN] outdoor_arena_builder.py returned non-zero status\n");
+    }
   }
 }
 
