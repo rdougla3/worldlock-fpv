@@ -147,6 +147,7 @@ ar_fpv/
 │   └── capture_stamper/      # CSI/Isaac frame grabber + FSYNC t_exp_mid_us lookup + NVENC H.265 + SEI
 ├── sim/
 │   ├── isaac_pegasus/        # Isaac Sim + Pegasus outdoor USD scene, ftheta rig, AprilTag board, mesh exporter
+│   ├── sitl_bridge/          # ROS 2 Jazzy UDPv4 Air-to-Ground SITL bridge (NVENC + SEI + UDP -> Vulkan Video)
 │   ├── replay_runner/        # < 2 s offline self-contained .h265+SEI clip replay harness for fast C++20 CI
 │   ├── loopback_profiler/    # Hardware NVENC -> UDP -> zero-copy Vulkan Video NV12 -> Multiview profiler
 │   ├── injector/             # No-cheat 1 kHz IMU/RTK noise, lever-arm, clock-offset & netem RF jitter injector

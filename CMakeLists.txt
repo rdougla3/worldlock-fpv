@@ -56,6 +56,8 @@ if(AR_FPV_ENABLE_DRM AND PkgConfig_FOUND)
 endif()
 if(PkgConfig_FOUND)
   pkg_check_modules(FFMPEG QUIET IMPORTED_TARGET libavcodec libavutil)
+  pkg_check_modules(APRILTAG QUIET IMPORTED_TARGET apriltag)
+  pkg_check_modules(TINYGLTF QUIET IMPORTED_TARGET tinygltf)
 endif()
 
 # Public interface headers target
@@ -81,6 +83,9 @@ add_subdirectory(providers/transport_sei)
 
 # Air-unit capture/stamper, SITL replay/loopback harnesses & pre-arm pad calibration tools
 add_subdirectory(air/capture_stamper)
+add_subdirectory(sim/injector)
+add_subdirectory(sim/grader)
+add_subdirectory(sim/sitl_bridge)
 add_subdirectory(sim/replay_runner)
 add_subdirectory(sim/loopback_profiler)
 add_subdirectory(tools/pad_calibrator)

@@ -45,7 +45,7 @@ class ImuPropagatedPoseProvider final : public IPoseProvider {
  public:
   explicit ImuPropagatedPoseProvider(
       const Sophus::SE3d& T_body_cam_flu_rdf = Sophus::SE3d(),
-      std::size_t imu_ring_capacity = 400) noexcept
+      std::size_t imu_ring_capacity = 2048) noexcept
       : T_body_cam_(T_body_cam_flu_rdf),
         T_cam_body_(T_body_cam_flu_rdf.inverse()),
         imu_capacity_(imu_ring_capacity) {}
@@ -53,6 +53,9 @@ class ImuPropagatedPoseProvider final : public IPoseProvider {
   // Calibrates isolated camera-SPI IMU turn-on gyro bias during the stationary 3s Pad Ritual.
   void set_isolated_camera_gyro_bias_rdf(const Eigen::Vector3d& b_g_cam_rdf) noexcept;
   [[nodiscard]] Eigen::Vector3d isolated_camera_gyro_bias_rdf() const noexcept;
+
+  // Updates the calibrated body-to-camera rigid mount extrinsic after the Pre-Arm Pad Ritual.
+  void set_body_to_camera_extrinsic(const Sophus::SE3d& T_body_cam_flu_rdf) noexcept;
 
   // Ingests a 1 kHz camera-housing SPI IMU sample (expressed in cam RDF frame).
   void push_camera_imu_sample(const CameraImuSample& sample);
@@ -74,7 +77,7 @@ class ImuPropagatedPoseProvider final : public IPoseProvider {
   bool has_anchor_ = false;
   StampedPoseState anchor_state_{};
   std::deque<CameraImuSample> imu_tail_;
-  PoseRingBuffer propagated_ring_{512, 15000};
+  PoseRingBuffer propagated_ring_{4096, 15000};
 };
 
 }  // namespace ar_fpv

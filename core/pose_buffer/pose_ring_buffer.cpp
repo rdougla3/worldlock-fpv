@@ -169,6 +169,13 @@ Eigen::Vector3d ImuPropagatedPoseProvider::isolated_camera_gyro_bias_rdf() const
   return b_g_cam_rdf_;
 }
 
+void ImuPropagatedPoseProvider::set_body_to_camera_extrinsic(
+    const Sophus::SE3d& T_body_cam_flu_rdf) noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  T_body_cam_ = T_body_cam_flu_rdf;
+  T_cam_body_ = T_body_cam_flu_rdf.inverse();
+}
+
 void ImuPropagatedPoseProvider::push_camera_imu_sample(const CameraImuSample& sample) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (imu_tail_.size() >= imu_capacity_) {
@@ -220,10 +227,16 @@ void ImuPropagatedPoseProvider::rebuild_propagated_tail_locked() {
     const double dt_s = static_cast<double>(imu.t_us - cur.t_us) * 1e-6;
     const Eigen::Vector3d omega_unbiased_rdf = imu.gyro_rad_s - b_g_cam_rdf_;
 
-    cur.T_world_cam = Sophus::SE3d(
-        (cur.T_world_cam.so3() * Sophus::SO3d::exp(omega_unbiased_rdf * dt_s)).unit_quaternion(),
-        cur.T_world_cam.translation() + cur.v_world_enu * dt_s);
-    cur.T_world_body = cur.T_world_cam * T_cam_body_;
+    const Sophus::SO3d R_world_cam_next =
+        cur.T_world_cam.so3() * Sophus::SO3d::exp(omega_unbiased_rdf * dt_s);
+    const Sophus::SO3d R_world_body_next = R_world_cam_next * T_cam_body_.so3();
+
+    // Propagate body CG translation cleanly and re-apply rigid camera lever arm T_body_cam_
+    // so high-rate 400 deg/s snap-rolls preserve exact body-to-camera lever-arm kinematics.
+    const Eigen::Vector3d p_body_next =
+        cur.T_world_body.translation() + cur.v_world_enu * dt_s;
+    cur.T_world_body = Sophus::SE3d(R_world_body_next.unit_quaternion(), p_body_next);
+    cur.T_world_cam = cur.T_world_body * T_body_cam_;
     cur.omega_cam_rdf = omega_unbiased_rdf;
     cur.t_us = imu.t_us;
     propagated_ring_.push_state(cur);

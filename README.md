@@ -26,9 +26,13 @@ ctest --test-dir build --output-on-failure
 ./build/sim/loopback_profiler/ar_fpv_loopback_profiler --window --frames 360  # Live 120 Hz X11 window
 ```
 
-### 3. Bootstrap Milestone 3 Outdoor SITL Stack (ROS 2 Jazzy + PX4 + Isaac Sim 6.0.1 + Pegasus 6.0)
+### 3. Bootstrap & Run Milestone 3 Outdoor SITL Stack (ROS 2 Jazzy + PX4 + Isaac Sim 6.0.1 + Pegasus 6.0)
 ```bash
 ./scripts/bootstrap_milestone3_ros2_apt.sh        # 1-time sudo apt install of ROS 2 Jazzy
 ./scripts/setup_milestone3_sitl_userspace.sh      # User-space install of PX4 v1.14.3, Isaac Sim 6.0.1 & Pegasus 6.0
 source ./scripts/env_milestone3_sitl.sh           # Activates UDPv4 Fast-DDS + RTX Real-Time isaac_run
+
+# Full automated two-process no-cheat SITL validation + 400 deg/s pixel-slip & tree-occlusion IoU grader:
+./scripts/run_milestone3_sitl_validation.sh
+./scripts/run_milestone3_sitl_validation.sh --window  # With live immediate-mode Vulkan AR window
 ```

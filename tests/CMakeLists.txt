@@ -44,5 +44,20 @@ if(AR_FPV_ENABLE_VULKAN)
     )
     add_test(NAME test_milestone2_nvenc_vulkan_loopback COMMAND test_milestone2_nvenc_vulkan_loopback)
     add_test(NAME milestone2_loopback_720p120 COMMAND ar_fpv_loopback_profiler)
+
+    add_executable(test_milestone3_pad_and_injector test_milestone3_pad_and_injector.cpp)
+    target_compile_definitions(test_milestone3_pad_and_injector PRIVATE
+      AR_FPV_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    target_link_libraries(test_milestone3_pad_and_injector PRIVATE
+      ar_fpv_interfaces
+      ar_fpv_camera_models
+      ar_fpv_pose_buffer
+      ar_fpv_occlusion_static
+      ar_fpv_pad_calibrator
+      ar_fpv_sensor_injector
+      PkgConfig::FFMPEG
+    )
+    add_test(NAME test_milestone3_pad_and_injector COMMAND test_milestone3_pad_and_injector)
   endif()
 endif()

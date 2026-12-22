@@ -18,4 +18,6 @@ __pycache__/
 .venv/
 .sysgraph.yaml
 *.elf
+sim/isaac_pegasus/generated/
+sim/grader/generated/
 

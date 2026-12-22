@@ -22,6 +22,8 @@ sudo apt-get install -y \
   libdrm-dev \
   libgtest-dev \
   nlohmann-json3-dev \
+  libapriltag-dev \
+  libtinygltf-dev \
   libavcodec-dev \
   libavformat-dev \
   libavutil-dev

@@ -1,0 +1,344 @@
+#include "no_cheat_sensor_injector.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numbers>
+
+#include <Eigen/Geometry>
+#include <sophus/so3.hpp>
+
+#include "ar_fpv/coordinate_frames.hpp"
+
+namespace ar_fpv {
+
+namespace {
+
+Sophus::SE3d build_T_body_flu_cam_rdf(
+    const Eigen::Vector3d& p_flu_m,
+    double uptilt_deg) noexcept {
+  // At 0 deg uptilt, body FLU (+X Fwd, +Y Left, +Z Up) maps to cam RDF (+X Right, +Y Down, +Z Fwd):
+  //   +X_cam (Right)   = -Y_FLU (0, -1, 0)
+  //   +Y_cam (Down)    = -Z_FLU (0, 0, -1)
+  //   +Z_cam (Forward) = +X_FLU (+1, 0, 0)
+  Eigen::Matrix3d R_flu_rdf_zero = Eigen::Matrix3d::Zero();
+  R_flu_rdf_zero(1, 0) = -1.0;
+  R_flu_rdf_zero(2, 1) = -1.0;
+  R_flu_rdf_zero(0, 2) = +1.0;
+
+  // Pitching camera nose UP rotates +Z_cam toward -Y_cam, which is a +uptilt rotation about +X_cam!
+  const double uptilt_rad = uptilt_deg * (std::numbers::pi / 180.0);
+  const Eigen::Matrix3d R_uptilt_rdf =
+      Eigen::AngleAxisd(uptilt_rad, Eigen::Vector3d::UnitX()).toRotationMatrix();
+  const Eigen::Matrix3d R_flu_rdf = R_flu_rdf_zero * R_uptilt_rdf;
+  return Sophus::SE3d(Eigen::Quaterniond(R_flu_rdf).normalized(), p_flu_m);
+}
+
+double interp_imu_omega_norm(
+    std::span<const CameraImuSample> imu_samples,
+    std::int64_t query_t_us,
+    const Eigen::Vector3d& gyro_bias_rdf,
+    bool* out_valid) noexcept {
+  if (imu_samples.size() < 2u || query_t_us < static_cast<std::int64_t>(imu_samples.front().t_us) ||
+      query_t_us > static_cast<std::int64_t>(imu_samples.back().t_us)) {
+    *out_valid = false;
+    return 0.0;
+  }
+  const std::uint64_t qt = static_cast<std::uint64_t>(query_t_us);
+  auto it = std::lower_bound(
+      imu_samples.begin(),
+      imu_samples.end(),
+      qt,
+      [](const CameraImuSample& s, std::uint64_t t) { return s.t_us < t; });
+  if (it == imu_samples.begin()) {
+    *out_valid = true;
+    return (it->gyro_rad_s - gyro_bias_rdf).norm();
+  }
+  if (it == imu_samples.end()) {
+    *out_valid = true;
+    return (imu_samples.back().gyro_rad_s - gyro_bias_rdf).norm();
+  }
+  const auto& s1 = *it;
+  const auto& s0 = *(it - 1);
+  const double denom = static_cast<double>(s1.t_us - s0.t_us);
+  const double alpha = (denom > 0.0) ? (static_cast<double>(qt - s0.t_us) / denom) : 0.0;
+  const Eigen::Vector3d w =
+      (1.0 - alpha) * (s0.gyro_rad_s - gyro_bias_rdf) +
+      alpha * (s1.gyro_rad_s - gyro_bias_rdf);
+  *out_valid = true;
+  return w.norm();
+}
+
+}  // namespace
+
+NoCheatSensorInjector::NoCheatSensorInjector(const NoCheatInjectorConfig& cfg)
+    : cfg_(cfg), prng_state_(cfg.rng_seed ^ 0x9E3779B97F4A7C15ULL) {}
+
+double NoCheatSensorInjector::next_gaussian(double stddev) noexcept {
+  if (stddev <= 0.0) {
+    return 0.0;
+  }
+  auto next_u01 = [this]() noexcept -> double {
+    // SplitMix64 deterministic PRNG
+    prng_state_ += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t z = prng_state_;
+    z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27u)) * 0x94D049BB133111EBULL;
+    z = z ^ (z >> 31u);
+    return (static_cast<double>(z >> 11u) + 0.5) * (1.0 / 9007199254740992.0);
+  };
+  const double u1 = std::max(1e-12, next_u01());
+  const double u2 = next_u01();
+  const double mag = std::sqrt(-2.0 * std::log(u1));
+  return stddev * mag * std::cos(2.0 * std::numbers::pi * u2);
+}
+
+Sophus::SE3d NoCheatSensorInjector::nominal_T_body_flu_cam_rdf() const noexcept {
+  return build_T_body_flu_cam_rdf(cfg_.p_body_cam_flu_m, cfg_.nominal_cam_uptilt_deg);
+}
+
+Sophus::SE3d NoCheatSensorInjector::true_physical_T_body_flu_cam_rdf() const noexcept {
+  return build_T_body_flu_cam_rdf(
+      cfg_.p_body_cam_flu_m, cfg_.nominal_cam_uptilt_deg + cfg_.mount_pitch_perturbation_deg);
+}
+
+Sophus::SE3d NoCheatSensorInjector::hidden_ground_truth_T_enu_cam_rdf(
+    const HiddenGroundTruthBodyState& gt_body) const noexcept {
+  return gt_body.T_enu_body_flu * true_physical_T_body_flu_cam_rdf();
+}
+
+std::uint64_t NoCheatSensorInjector::reported_camera_timestamp_us(
+    std::uint64_t true_t_exp_mid_us) const noexcept {
+  const std::int64_t shifted =
+      static_cast<std::int64_t>(true_t_exp_mid_us) + cfg_.camera_clock_offset_us;
+  return static_cast<std::uint64_t>(std::max<std::int64_t>(0, shifted));
+}
+
+CameraImuSample NoCheatSensorInjector::sample_camera_spi_imu(
+    const HiddenGroundTruthBodyState& gt_body) {
+  const Sophus::SE3d T_body_cam = true_physical_T_body_flu_cam_rdf();
+  const Eigen::Matrix3d R_cam_body = T_body_cam.rotationMatrix().transpose();
+  const Sophus::SE3d T_enu_cam = gt_body.T_enu_body_flu * T_body_cam;
+  const Eigen::Matrix3d R_cam_enu = T_enu_cam.rotationMatrix().transpose();
+
+  // Exact angular velocity in camera housing RDF + isolated turn-on bias + white gyro noise
+  const Eigen::Vector3d omega_true_rdf = R_cam_body * gt_body.omega_body_flu_rad_s;
+  const Eigen::Vector3d gyro_noise(
+      next_gaussian(cfg_.gyro_noise_std_rad_s),
+      next_gaussian(cfg_.gyro_noise_std_rad_s),
+      next_gaussian(cfg_.gyro_noise_std_rad_s));
+
+  // Centripetal acceleration from camera mount lever arm p_body_cam_flu_m: omega x (omega x r)
+  const Eigen::Vector3d a_centripetal_flu =
+      gt_body.omega_body_flu_rad_s.cross(gt_body.omega_body_flu_rad_s.cross(cfg_.p_body_cam_flu_m));
+  const Eigen::Vector3d a_cam_enu =
+      gt_body.a_enu_m_s2 + gt_body.T_enu_body_flu.rotationMatrix() * a_centripetal_flu;
+  const Eigen::Vector3d g_up_enu(0.0, 0.0, 9.80665);
+  const Eigen::Vector3d specific_force_rdf = R_cam_enu * (a_cam_enu + g_up_enu);
+  const Eigen::Vector3d accel_noise(
+      next_gaussian(cfg_.accel_noise_std_m_s2),
+      next_gaussian(cfg_.accel_noise_std_m_s2),
+      next_gaussian(cfg_.accel_noise_std_m_s2));
+
+  CameraImuSample out{};
+  out.t_us = gt_body.t_true_us;
+  out.gyro_rad_s = omega_true_rdf + cfg_.true_cam_gyro_bias_rdf_rad_s + gyro_noise;
+  out.accel_mps2 = specific_force_rdf + accel_noise;
+  return out;
+}
+
+std::optional<PerturbedGnssSample> NoCheatSensorInjector::sample_single_antenna_rtk(
+    const HiddenGroundTruthBodyState& gt_body) {
+  if (cfg_.rtk_mode == SimulatedRtkMode::kCanopyDropout) {
+    return std::nullopt;
+  }
+
+  const Eigen::Matrix3d R_enu_body = gt_body.T_enu_body_flu.rotationMatrix();
+  const Eigen::Vector3d p_ant_true_enu =
+      gt_body.T_enu_body_flu.translation() + R_enu_body * cfg_.p_body_gnss_flu_m;
+  const Eigen::Vector3d v_ant_true_enu =
+      gt_body.v_enu_m_s +
+      R_enu_body * (gt_body.omega_body_flu_rad_s.cross(cfg_.p_body_gnss_flu_m));
+
+  PerturbedGnssSample s{};
+  s.t_meas_us = gt_body.t_true_us;
+  if (cfg_.rtk_mode == SimulatedRtkMode::kRtkFixed) {
+    multipath_bias_enu_m_ *= 0.7;
+    const Eigen::Vector3d noise(
+        next_gaussian(cfg_.rtk_fixed_pos_std_m),
+        next_gaussian(cfg_.rtk_fixed_pos_std_m),
+        next_gaussian(cfg_.rtk_fixed_pos_std_m * 1.4));
+    s.p_antenna_enu_m = p_ant_true_enu + noise;
+    s.v_antenna_enu_m_s = v_ant_true_enu + Eigen::Vector3d(
+        next_gaussian(0.03), next_gaussian(0.03), next_gaussian(0.04));
+    s.pos_std_m = static_cast<float>(cfg_.rtk_fixed_pos_std_m);
+    s.rtk_fixed = true;
+  } else {
+    // Gauss-Markov correlated tree-line multipath wander
+    multipath_bias_enu_m_ =
+        0.92 * multipath_bias_enu_m_ +
+        Eigen::Vector3d(
+            next_gaussian(0.09), next_gaussian(0.09), next_gaussian(0.14));
+    const Eigen::Vector3d noise(
+        next_gaussian(0.10), next_gaussian(0.10), next_gaussian(0.15));
+    s.p_antenna_enu_m = p_ant_true_enu + multipath_bias_enu_m_ + noise;
+    s.v_antenna_enu_m_s = v_ant_true_enu + Eigen::Vector3d(
+        next_gaussian(0.12), next_gaussian(0.12), next_gaussian(0.16));
+    s.pos_std_m = static_cast<float>(cfg_.canopy_multipath_std_m);
+    s.rtk_fixed = false;
+  }
+  return s;
+}
+
+PerturbedPx4Ekf2StateNedFrd NoCheatSensorInjector::sample_delayed_px4_ekf2_ned_frd(
+    const HiddenGroundTruthBodyState& gt_body,
+    bool raw_antenna_position) {
+  const double dt_s =
+      (last_ekf_t_us_ > 0 && gt_body.t_true_us > last_ekf_t_us_)
+          ? (static_cast<double>(gt_body.t_true_us - last_ekf_t_us_) * 1e-6)
+          : 0.005;
+  last_ekf_t_us_ = gt_body.t_true_us;
+
+  // Apply uncalibrated initial EKF pad datum & magnetometer yaw offset (which the 3-second
+  // Pre-Arm Pad Origin Ritual will observe and cancel without touching hidden ground truth!).
+  const double yaw_off_rad = cfg_.initial_ekf_yaw_offset_deg * (std::numbers::pi / 180.0);
+  const Eigen::Matrix3d R_yaw_off =
+      Eigen::AngleAxisd(yaw_off_rad, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+
+  const Eigen::Matrix3d R_enu_body_true = gt_body.T_enu_body_flu.rotationMatrix();
+  Eigen::Vector3d p_body_or_ant_enu = gt_body.T_enu_body_flu.translation();
+  if (raw_antenna_position) {
+    p_body_or_ant_enu += R_enu_body_true * cfg_.p_body_gnss_flu_m;
+  }
+
+  float pos_std = 0.015f;
+  bool rtk_fixed = true;
+  if (cfg_.rtk_mode == SimulatedRtkMode::kRtkFixed) {
+    canopy_drift_enu_m_ *= 0.85;
+    p_body_or_ant_enu += Eigen::Vector3d(
+        next_gaussian(0.004), next_gaussian(0.004), next_gaussian(0.005));
+    pos_std = 0.015f;
+    rtk_fixed = true;
+  } else if (cfg_.rtk_mode == SimulatedRtkMode::kCanopyMultipath) {
+    canopy_drift_enu_m_ =
+        0.96 * canopy_drift_enu_m_ +
+        Eigen::Vector3d(next_gaussian(0.035), next_gaussian(0.035), next_gaussian(0.045));
+    p_body_or_ant_enu += canopy_drift_enu_m_;
+    pos_std = 0.22f;
+    rtk_fixed = false;
+  } else {
+    // Tier B1 inertial dead-reckoning drift during complete canopy GNSS dropout (~0.5*b_a*t^2 + RW)
+    canopy_drift_enu_m_ +=
+        Eigen::Vector3d(0.18 * dt_s, -0.14 * dt_s, 0.09 * dt_s) +
+        Eigen::Vector3d(
+            next_gaussian(0.025 * std::sqrt(dt_s)),
+            next_gaussian(0.025 * std::sqrt(dt_s)),
+            next_gaussian(0.020 * std::sqrt(dt_s)));
+    p_body_or_ant_enu += canopy_drift_enu_m_;
+    pos_std = static_cast<float>(0.03 + canopy_drift_enu_m_.norm());
+    rtk_fixed = false;
+  }
+
+  // Transform true ENU frame into uncalibrated EKF local ENU frame:
+  //   T_ekf_enu_body = T_ekf_from_true_enu * T_true_enu_body
+  const Eigen::Vector3d p_ekf_enu =
+      R_yaw_off * p_body_or_ant_enu + cfg_.initial_ekf_datum_offset_enu_m;
+  const Eigen::Matrix3d R_ekf_enu_flu = R_yaw_off * R_enu_body_true;
+  const Eigen::Vector3d v_ekf_enu = R_yaw_off * gt_body.v_enu_m_s;
+
+  // Convert canonical ENU/FLU into PX4 native NED/FRD across the boundary!
+  const Eigen::Matrix3d R_ned_enu = rotation_enu_from_ned().transpose();
+  const Eigen::Matrix3d R_flu_frd = rotation_flu_from_frd();
+  const Eigen::Matrix3d R_ned_frd = R_ned_enu * R_ekf_enu_flu * R_flu_frd;
+  const Eigen::Vector3d p_ned = enu_to_ned_vec(p_ekf_enu);
+
+  PerturbedPx4Ekf2StateNedFrd out{};
+  out.t_state_us = gt_body.t_true_us;
+  out.t_arrival_us = gt_body.t_true_us + cfg_.ekf_fusion_delay_us;
+  out.T_ned_frd = Sophus::SE3d(Eigen::Quaterniond(R_ned_frd).normalized(), p_ned);
+  out.v_ned_m_s = enu_to_ned_vec(v_ekf_enu);
+  out.omega_frd_rad_s = frd_to_flu_vec(gt_body.omega_body_flu_rad_s);  // symmetric involution
+  out.pos_std_m = pos_std;
+  out.att_std_rad = 0.0025f;
+  out.rtk_fixed = rtk_fixed;
+  return out;
+}
+
+Eigen::Vector3d NoCheatSensorInjector::compensate_gnss_lever_arm_enu(
+    const Eigen::Vector3d& p_antenna_reported_enu_m,
+    const Eigen::Matrix3d& R_enu_body_flu,
+    const Eigen::Vector3d& p_body_gnss_flu_m) noexcept {
+  return p_antenna_reported_enu_m - R_enu_body_flu * p_body_gnss_flu_m;
+}
+
+std::int64_t NoCheatSensorInjector::estimate_camera_imu_clock_offset_us(
+    std::span<const CameraImuSample> imu_samples,
+    std::span<const VisualAngularRateSample> cam_rate_samples,
+    const Eigen::Vector3d& estimated_gyro_bias_rdf,
+    std::int64_t search_min_us,
+    std::int64_t search_max_us,
+    std::int64_t search_step_us) {
+  if (imu_samples.size() < 4u || cam_rate_samples.size() < 4u || search_step_us <= 0) {
+    return 0;
+  }
+
+  std::int64_t best_offset_us = 0;
+  double best_zncc = -2.0;
+
+  std::vector<double> vis_vals;
+  std::vector<double> imu_vals;
+  vis_vals.reserve(cam_rate_samples.size());
+  imu_vals.reserve(cam_rate_samples.size());
+
+  for (std::int64_t cand_off = search_min_us; cand_off <= search_max_us;
+       cand_off += search_step_us) {
+    vis_vals.clear();
+    imu_vals.clear();
+    for (const auto& cs : cam_rate_samples) {
+      const std::int64_t t_true_cand =
+          static_cast<std::int64_t>(cs.t_cam_reported_us) - cand_off;
+      bool valid = false;
+      const double w_imu =
+          interp_imu_omega_norm(imu_samples, t_true_cand, estimated_gyro_bias_rdf, &valid);
+      if (!valid) {
+        continue;
+      }
+      vis_vals.push_back(cs.omega_norm_rad_s);
+      imu_vals.push_back(w_imu);
+    }
+    if (vis_vals.size() < std::max<std::size_t>(4u, cam_rate_samples.size() / 2u)) {
+      continue;
+    }
+
+    double mean_v = 0.0;
+    double mean_i = 0.0;
+    for (std::size_t k = 0; k < vis_vals.size(); ++k) {
+      mean_v += vis_vals[k];
+      mean_i += imu_vals[k];
+    }
+    mean_v /= static_cast<double>(vis_vals.size());
+    mean_i /= static_cast<double>(imu_vals.size());
+
+    double num = 0.0;
+    double den_v = 0.0;
+    double den_i = 0.0;
+    for (std::size_t k = 0; k < vis_vals.size(); ++k) {
+      const double dv = vis_vals[k] - mean_v;
+      const double di = imu_vals[k] - mean_i;
+      num += dv * di;
+      den_v += dv * dv;
+      den_i += di * di;
+    }
+    const double denom = std::sqrt(den_v * den_i);
+    if (denom > 1e-9) {
+      const double zncc = num / denom;
+      if (zncc > best_zncc) {
+        best_zncc = zncc;
+        best_offset_us = cand_off;
+      }
+    }
+  }
+  return best_offset_us;
+}
+
+}  // namespace ar_fpv

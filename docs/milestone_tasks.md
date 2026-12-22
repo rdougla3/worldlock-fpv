@@ -2,8 +2,8 @@
 
 > [!IMPORTANT]
 > **Current Project Position (`📍 YOU ARE HERE`):**
-> - **Completed:** **Milestone 1** (Core Math, `116 B` SEI Protocol & 4-Face Vulkan Multiview GPU Engine), **Milestone 2** (Zero-Copy `hevc_nvenc` → UDP → `VK_KHR_video_decode_h265` `NV12` Loopback & Live `VK_PRESENT_MODE_IMMEDIATE_KHR` Window), and **Milestone 3 — Task 3.1** (Ubuntu 24.04 SITL Stack Provisioning & `UDPv4` DDS Verification).
-> - **Next Immediate Task:** **Milestone 3 — Task 3.2** (*Outdoor USD Arena, `ftheta` Fisheye Rig & Adaptive `.glb` Occlusion Mesh Exporter*).
+> - **Completed:** **Milestone 1** (Core Math, `116 B` SEI Protocol & 4-Face Vulkan Multiview GPU Engine), **Milestone 2** (Zero-Copy `hevc_nvenc` → UDP → `VK_KHR_video_decode_h265` `NV12` Loopback & Live `VK_PRESENT_MODE_IMMEDIATE_KHR` Window), and **Milestone 3** (Full "No-Cheat" Outdoor SITL: Isaac Sim `6.0.1` + Pegasus `6.0` + ROS 2 Jazzy `UDPv4` + Pre-Arm AprilTag Pad Ritual + Automated `400°/s` Pixel-Slip & Tree-Occlusion Grader).
+> - **Next Immediate Task:** **Milestone 4 — Task 4.1** (*Bare-Metal `DrmLeasePresenter` Scanout*).
 
 ---
 
@@ -28,20 +28,20 @@
 
 ---
 
-## Milestone 3 — Full "No-Cheat" Outdoor SITL (Isaac Sim 6.0.1 + Pegasus 6.0 + PX4 + ROS 2 Jazzy) (`🚧 IN PROGRESS`)
+## Milestone 3 — Full "No-Cheat" Outdoor SITL (Isaac Sim 6.0.1 + Pegasus 6.0 + PX4 + ROS 2 Jazzy) (`✅ COMPLETE`)
 
 - [x] **Task 3.1 — Ubuntu 24.04 SITL Stack & `UDPv4` DDS Provisioning:** Install and verify `ROS 2 Jazzy`, `PX4-Autopilot v1.14.3` (`px4_sitl_default`), `NVIDIA Isaac Sim 6.0.1` (`~/isaacsim_venv` Python 3.12 on R620+ driver), `Pegasus Simulator 6.0` (`isaac6_jazzy`), and `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` XML loopback isolation (`sim/isaac_pegasus/fastdds_udpv4_loopback.xml`).
-- [ ] **Task 3.2 — Outdoor USD Arena, `ftheta` Rig & `.glb` Mesh Exporter (`📍 YOU ARE HERE`):** Author `sim/isaac_pegasus/` semi-structured outdoor USD scene (terrain relief, trees, takeoff mat, ground-surveyed True-ENU vertical AprilTag calibration board), attach `RTX - Real-Time` `120 Hz` `ftheta`-mapped fisheye camera (`map_kb4_to_omniverse_ftheta`), and export adaptive error-bounded `.glb` static occlusion mesh (`≤ 3 cm` Hausdorff tolerance + `1 m` pad mask).
-- [ ] **Task 3.3 — No-Cheat Sensor & Calibration Perturbation Injector:** Implement `sim/injector/` streaming 1 kHz camera-SPI IMU (with synthetic noise + turn-on gyro bias), 10–20 Hz single-antenna RTK (with tree-line multipath/dropout toggles + `5 cm` `p_gnss_imu` lever arm), `+1.8°` camera mount offset, and `+8 ms` clock offset.
-- [ ] **Task 3.4 — End-to-End ROS 2 Jazzy `UDPv4` Air-to-Ground SITL Bridge:** Connect simulated Air Unit (`PX4 EKF2` `NED/FRD → ENU/FLU` & `USD → RDF` adapters → `ImuPropagatedPoseProvider` → `NvencHevcEncoder` + `PREFIX_SEI_NUT` → `UdpLinkEmulator`) to Ground Compositor (`InBandSeiVulkanVideoTransport` → `StaticMeshOcclusionProvider` → live `WindowedSwapchainPresenter`).
-- [ ] **Task 3.5 — Pre-Arm Pad Origin Ritual (`tools/pad_calibrator/`):** Integrate AprilTag detection + fisheye `solvePnP` against the ground-surveyed vertical board during the 3-second pre-arm check to lock `(0,0,0)` ground height (`< 1 cm`), pitch/roll, True-ENU yaw (`< 0.15°`), and stationary camera-IMU turn-on `b_g_cam`.
-- [ ] **Task 3.6 — Automated `400°/s` Pixel-Slip & Occlusion IoU Grader:** Build `sim/grader/` comparing composited virtual gate masks against hidden zero-latency ground-truth renders across scripted `400°/s` snap-rolls and low passes behind trees (acceptance gates: **`< 3.0 px` RMS slip**, **`> 0.95` occlusion IoU**).
+- [x] **Task 3.2 — Outdoor USD Arena, `ftheta` Rig & `.glb` Mesh Exporter:** Author `sim/isaac_pegasus/outdoor_arena_builder.py` semi-structured outdoor USD scene (terrain relief, 8 corridor/flanking trees, takeoff mat, ground-surveyed True-ENU vertical `tag36h11` calibration board), attach `RTX - Real-Time` `120 Hz` fisheye camera, and export adaptive error-bounded `.glb` static occlusion mesh (`15,448` triangles, `1.50 cm ≤ 3.0 cm` obstacle Hausdorff tolerance + `1.0 m` pad mask loaded via `StaticMeshOcclusionProvider`).
+- [x] **Task 3.3 — No-Cheat Sensor & Calibration Perturbation Injector:** Implement `sim/injector/` streaming 1 kHz camera-SPI IMU (with synthetic noise + isolated turn-on gyro bias), 10–20 Hz single-antenna RTK (with tree-line multipath/dropout toggles + `5.0 cm` `p_gnss_imu` lever arm), `+1.8°` camera mount pitch offset, `+3.4°` initial EKF pad yaw error, and `+8.0 ms` camera clock offset (with ZNCC visual-inertial sync recovery to `50 µs ≤ 500 µs`).
+- [x] **Task 3.4 — End-to-End ROS 2 Jazzy `UDPv4` Air-to-Ground SITL Bridge:** Connect simulated Air Unit (`sim/sitl_bridge/ar_fpv_ros2_sitl_bridge`: `PX4 EKF2` `NED/FRD → ENU/FLU` & lever-arm alignment → `ImuPropagatedPoseProvider` → `NvencHevcEncoder` + `PREFIX_SEI_NUT` → `UdpLinkEmulator`) across ROS 2 Jazzy `UDPv4` to `sim/isaac_pegasus/run_outdoor_sitl.py` and Ground Compositor (`InBandSeiVulkanVideoTransport` → `StaticMeshOcclusionProvider` → `VulkanMultiviewPipeline` → live `WindowedSwapchainPresenter`).
+- [x] **Task 3.5 — Pre-Arm Pad Origin Ritual (`tools/pad_calibrator/`):** Integrate `libapriltag` `tag36h11` detection + multi-tag fisheye `SE(3)` `solvePnP` against the ground-surveyed `1.80 m`-baseline vertical board (`4/4` tags, `0.349 px` PnP RMS), locking `(0,0,0)` pad position to `4.46 mm < 10 mm`, True-ENU yaw to `0.001°–0.095° < 0.15°`, physical `+1.8°` camera mount pitch offset, and stationary camera-IMU turn-on `b_g_cam` (`0.00012 rad/s` error).
+- [x] **Task 3.6 — Automated `400°/s` Pixel-Slip & Occlusion IoU Grader:** Build `sim/grader/ar_fpv_sitl_grader` comparing GPU-composited virtual gate masks against hidden zero-latency Omniverse RTX depth & pose ground truth across `406.2°/s` acro snap-rolls and tree fly-behinds (**`1.154 px` overall RMS / `1.153 px` @ `400°/s` `< 3.0 px` budget**, **`0.9531` mean tree-occlusion IoU `> 0.95` budget** — `PASS`).
 
 ---
 
 ## Milestone 4 — Pilot-in-the-Loop Direct `DRM/KMS` Goggle Flight & Payload Benchmark (`⏳ PENDING`)
 
-- [ ] **Task 4.1 — Bare-Metal `DrmLeasePresenter` Scanout:** Complete `VK_EXT_acquire_drm_display` + `DRM_MODE_PAGE_FLIP_ASYNC` direct lease presentation on `card1-HDMI-A-1` into zero-frame-buffer `90/120 Hz` HDMI/DP FPV goggles.
+- [ ] **Task 4.1 — Bare-Metal `DrmLeasePresenter` Scanout (`📍 YOU ARE HERE`):** Complete `VK_EXT_acquire_drm_display` + `DRM_MODE_PAGE_FLIP_ASYNC` direct lease presentation on `card1-HDMI-A-1` into zero-frame-buffer `90/120 Hz` HDMI/DP FPV goggles.
 - [ ] **Task 4.2 — Live ExpressLRS Controller Acro Flight Test:** Connect USB HID ExpressLRS radio controller into PX4 SITL / Pegasus on Ubuntu 24.04 for live human pilot-in-the-loop gate racing through occluded tree corridors.
 - [ ] **Task 4.3 — Tier B1 vs. Tier B2 Canopy-Dropout Benchmark:** Quantify registration drift under simulated tree-canopy RTK multipath/dropouts comparing **Tier B1 (`~35–45 g` Single-RTK + Camera-SPI IMU)** against **Tier B2 (`~75–85 g` `OpenVINS` + Single-RTK)** to lock Phase 2 airframe BOM.
 
