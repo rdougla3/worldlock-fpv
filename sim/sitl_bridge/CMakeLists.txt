@@ -31,6 +31,7 @@ if(AR_FPV_ENABLE_VULKAN AND FFMPEG_FOUND AND rclcpp_FOUND AND sensor_msgs_FOUND 
     ar_fpv_capture_stamper
     ar_fpv_transport_sei
     ar_fpv_presenter_window
+    ar_fpv_presenter_drm
     ar_fpv_pad_calibrator
     ar_fpv_sensor_injector
     rclcpp::rclcpp

@@ -83,6 +83,7 @@ fi
   exec "${BUILD_DIR}/sim/sitl_bridge/ar_fpv_ros2_sitl_bridge" \
     --manifest "${ARENA_DIR}/arena_manifest.json" \
     --grade-out-dir "${AR_DIR}" \
+    --record-masks \
     --timeout-s 90 \
     "${BRIDGE_ARGS[@]}"
 ) &

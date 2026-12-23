@@ -21,6 +21,7 @@
 #include "pose_ring_buffer.hpp"
 #include "udp_link_emulator.hpp"
 #include "vulkan_multiview_pipeline.hpp"
+#include "drm_lease_presenter.hpp"
 #include "windowed_swapchain_presenter.hpp"
 
 namespace {
@@ -110,6 +111,8 @@ void append_hollow_race_gate(
 int main(int argc, char** argv) {
   bool mode_1080p = false;
   bool enable_window = false;
+  bool enable_drm = false;
+  std::string drm_connector = "HDMI-A-1";
   int profile_frames = 180;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg(argv[i]);
@@ -117,6 +120,10 @@ int main(int argc, char** argv) {
       mode_1080p = true;
     } else if (arg == "--window") {
       enable_window = true;
+    } else if (arg == "--drm") {
+      enable_drm = true;
+    } else if (arg == "--drm-connector" && i + 1 < argc) {
+      drm_connector = argv[++i];
     } else if (arg == "--frames" && i + 1 < argc) {
       profile_frames = std::max(30, std::atoi(argv[++i]));
     }
@@ -174,6 +181,20 @@ int main(int argc, char** argv) {
   }
 
   ar_fpv::WindowedSwapchainPresenter win_presenter;
+  ar_fpv::DrmLeasePresenter drm_presenter;
+  if (enable_drm) {
+    ar_fpv::DrmLeaseConfig dcfg{};
+    dcfg.preferred_connector = drm_connector;
+    dcfg.target_width = intr.width;
+    dcfg.target_height = intr.height;
+    if (drm_presenter.initialize_direct_display(vk_pipeline, dcfg)) {
+      std::printf("  Direct DRM Goggle Presenter       : %s\n",
+                  drm_presenter.status_message().c_str());
+    } else {
+      std::printf("  Direct DRM Goggle Audit           : %s\n",
+                  drm_presenter.status_message().c_str());
+    }
+  }
   if (enable_window) {
     if (!win_presenter.initialize_window(vk_pipeline, intr.width, intr.height)) {
       std::fprintf(stderr, "[FAIL] Failed to open GLFW Vulkan immediate swapchain window\n");
@@ -259,6 +280,13 @@ int main(int argc, char** argv) {
     transport.release_active_frame(pkt_opt->image.vk_wait_value);
 
     const auto t_pres0 = std::chrono::steady_clock::now();
+    if (enable_drm && drm_presenter.is_direct_scanout_active()) {
+      drm_presenter.present_composited_frame(
+          vk_pipeline.output_rgba_image_handle(),
+          resolved.T_world_cam,
+          resolved.T_world_cam,
+          pkt_opt->pose_header.t_exp_mid_us);
+    }
     if (enable_window) {
       win_presenter.present_composited_frame(
           vk_pipeline.output_rgba_image_handle(),

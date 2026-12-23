@@ -10,6 +10,7 @@ if(AR_FPV_ENABLE_VULKAN AND FFMPEG_FOUND)
     ar_fpv_compositor
     ar_fpv_occlusion_static
     ar_fpv_presenter_window
+    ar_fpv_presenter_drm
     ar_fpv_capture_stamper
     ar_fpv_transport_sei
   )

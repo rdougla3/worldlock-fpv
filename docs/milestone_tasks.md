@@ -2,8 +2,9 @@
 
 > [!IMPORTANT]
 > **Current Project Position (`📍 YOU ARE HERE`):**
-> - **Completed:** **Milestone 1** (Core Math, `116 B` SEI Protocol & 4-Face Vulkan Multiview GPU Engine), **Milestone 2** (Zero-Copy `hevc_nvenc` → UDP → `VK_KHR_video_decode_h265` `NV12` Loopback & Live `VK_PRESENT_MODE_IMMEDIATE_KHR` Window), and **Milestone 3** (Full "No-Cheat" Outdoor SITL: Isaac Sim `6.0.1` + Pegasus `6.0` + ROS 2 Jazzy `UDPv4` + Pre-Arm AprilTag Pad Ritual + Automated `400°/s` Pixel-Slip & Tree-Occlusion Grader).
-> - **Next Immediate Task:** **Milestone 4 — Task 4.1** (*Bare-Metal `DrmLeasePresenter` Scanout*).
+> - **Completed:** **Milestones 1–4** (Core Math & 4-Face Vulkan Multiview, Zero-Copy Hardware H.265 Loopback, No-Cheat Outdoor SITL, Direct `DRM/KMS` Scanout, Live USB ExpressLRS Acro Flight & Tier B1/B2 Benchmark) and **Phase 2 / Milestone 5 — Tasks 5.1–5.3** (Flight Blackbox & Counterfactual Error-Attribution Analyzer, SITL Rigid USD Camera Parenting & Hydra Render-Buffer Sync, and `ImuPropagatedPoseProvider` Specific-Force / Staircase-Jitter Hardening).
+> - **Next Immediate Task:** **Phase 2 (Milestone 5) — Task 5.4 (`📍 YOU ARE HERE`)** (*Pilot-in-the-Loop ExpressLRS Stress Flights, Fault-Injected Occlusion Sweeps & Agile 5" Airframe Dynamics Tuning*).
+> - **Phase 3 (Punted until Phase 2 Stability/Accuracy Hardening Closes):** *Physical 5" Airframe & `WFB-ng` RF Hardware Bring-Up*.
 
 ---
 
@@ -39,16 +40,28 @@
 
 ---
 
-## Milestone 4 — Pilot-in-the-Loop Direct `DRM/KMS` Goggle Flight & Payload Benchmark (`⏳ PENDING`)
+## Milestone 4 — Pilot-in-the-Loop Direct `DRM/KMS` Goggle Flight & Payload Benchmark (`✅ COMPLETE`)
 
-- [ ] **Task 4.1 — Bare-Metal `DrmLeasePresenter` Scanout (`📍 YOU ARE HERE`):** Complete `VK_EXT_acquire_drm_display` + `DRM_MODE_PAGE_FLIP_ASYNC` direct lease presentation on `card1-HDMI-A-1` into zero-frame-buffer `90/120 Hz` HDMI/DP FPV goggles.
-- [ ] **Task 4.2 — Live ExpressLRS Controller Acro Flight Test:** Connect USB HID ExpressLRS radio controller into PX4 SITL / Pegasus on Ubuntu 24.04 for live human pilot-in-the-loop gate racing through occluded tree corridors.
-- [ ] **Task 4.3 — Tier B1 vs. Tier B2 Canopy-Dropout Benchmark:** Quantify registration drift under simulated tree-canopy RTK multipath/dropouts comparing **Tier B1 (`~35–45 g` Single-RTK + Camera-SPI IMU)** against **Tier B2 (`~75–85 g` `OpenVINS` + Single-RTK)** to lock Phase 2 airframe BOM.
+- [x] **Task 4.1 — Bare-Metal `DrmLeasePresenter` Scanout:** Implement full `VK_KHR_display` + `VK_EXT_acquire_drm_display` (bare-TTY / leased DRM FD) + `VK_EXT_acquire_xlib_display` (X11 RandR lease) + `VK_PRESENT_MODE_IMMEDIATE_KHR` (`DRM_MODE_PAGE_FLIP_ASYNC` on `nvidia-drm`) direct scanout on `/dev/dri/card1:HDMI-A-1` (`id=772`), enforcing `≥ 90/120 Hz` operational modes, active-desktop monitor protection, and `--drm` integration in `ar_fpv_loopback_profiler` & `ar_fpv_ros2_sitl_bridge`.
+- [x] **Task 4.2 — Live ExpressLRS Controller Acro Flight Test:** Build Linux `evdev` USB HID ExpressLRS radio driver (`sim/controller/elrs_hid_controller`, `AETR`/`TAER`/`RETA` + `540°/s` Actual-Rates curves + MAVLink `MANUAL_CONTROL`) and live dynamic PX4 `v1.14.3` + Pegasus `6.0` + Isaac Sim `6.0.1` flight runner (`sim/isaac_pegasus/run_live_px4_acro_sitl.py`, `scripts/run_milestone4_live_acro.sh`), verified end-to-end with dynamic Pad Origin Ritual (`4/4` tags, `0.359 px` RMS), external MAVLink arming, and takeoff.
+- [x] **Task 4.3 — Tier B1 vs. Tier B2 Canopy-Dropout Benchmark:** Execute causal stereo Kannala-Brandt VIO + Mahalanobis $\chi^2$ NLOS gating benchmark (`sim/benchmark/ar_fpv_tier_b1_b2_benchmark`) across a `2.0 s` (`22 m` @ `410°/s`) tree-canopy transit: **Tier B1 (`~40 g`)** passes open sky (`1.32 cm` RMSE, `0.85 px`) but drifts `11.97 cm` (`8.76 px`) in multipath and `22.20 cm` (`49.00 cm` max, `18.30 px`) in GNSS blackout, whereas **Tier B2 (`~80 g` `RK3588S`/CM5 `OpenVINS` Stereo VIO + Single-RTK)** passes all 3 regimes (`1.91 cm` open sky, `2.95 cm` / `2.32 px` multipath, `2.36 cm` / `1.63 px` blackout) — locking **Tier B2** as the primary Phase 2 canopy-resilient BOM.
 
 ---
 
-## Phase 2 Preview — Physical 5" Airframe & `WFB-ng` RF Hardware Bring-Up (`⏳ FUTURE`)
+## Phase 2 (Milestone 5) — Rigorous Performance Analysis, Flight Blackbox & Iterative Hardening (`🔄 IN PROGRESS`)
 
-- [ ] **Task 5.1 — Hardware FSYNC Camera-IMU Co-Mount & `Kalibr` Calibration:** Benchtop `120 Hz` global-shutter MIPI CSI camera (`AR0234`/`OV9782`) + housing-bolted `ICM-42688-P` SPI IMU FSYNC trigger validation (`|Δt_sync| ≤ 0.2 ms`).
-- [ ] **Task 5.2 — `WFB-ng` Raw Wi-Fi Monitor-Mode Link Integration:** `RTL8812AU/EU` `k=8, n=12` FEC injection + optional dual RTP extension header pose stamping into the Ubuntu 24.04 Ground Station.
-- [ ] **Task 5.3 — Outdoor Field Arena Mapping & Glass-to-Glass Photon Audit:** 3-minute pre-flight `.glb` mapping pass, Pad Origin Ritual field validation, and high-speed LED/oscilloscope photon-to-photon latency measurement (`≤ 30 ms`).
+> [!NOTE]
+> Full quantitative gate-stability & 3D positional-accuracy target definitions, counterfactual equations, and round-by-round before/after scorecards are maintained in [milestone_5_diagnostics_and_hardening.md](milestone_5_diagnostics_and_hardening.md).
+
+- [x] **Task 5.1 — Flight Blackbox & Counterfactual Error-Attribution Analyzer (`tools/perf_analyzer/`):** Build zero-GPU-readback live flight blackbox logging and `ar_fpv_perf_analyzer` evaluating real AR system diagnostics on every flight: second-difference high-frequency gate shake (`> 15 Hz` `px` RMS), `ExactCubicSpline` vs. `TwistFallback` health, rate-binned dynamic slip, cross-correlated effective pipeline lag (`Δt_eff`), counterfactual rotation-only vs. translation-only attribution, high-G/crash impulse transients (`> 3.8 G`), and static-mesh occlusion IoU (plus a SITL-only harness sanity check catching detached USD sensor prims).
+- [x] **Task 5.2 — Iteration 1 SITL Rig & Timing Alignment (Rigid USD Camera Parenting & Hydra Buffer Sync):** Fix the SITL-only detached camera artifact by parenting `/World/quadrotor/body/FpvFisheyeCamera` directly as a rigid child of the vehicle body (`set_local_pose` at `x = +0.11 m`, clear ahead of the `+0.0776 m` central fuselage nose while keeping the airframe and spinning peripheral rotors visible with `0.0000%` frame-to-frame relative shift and `≤ 15.0%` swept-propeller FOV ceiling), and align image exposure timestamps with Omniverse Hydra's 2-tick `OgnSdPostRenderVarToHost` FIFO + causal sub-stepped IMU synthesis (`+27.50 ms` lag → **`+0.00 ms`**, cutting dynamic slip from **`68.75 px` → `1.333 px` RMS**).
+- [x] **Task 5.3 — Iteration 2 Estimator Hardening (Eliminate Gate Shake & Crash Swim):** Upgrade `ImuPropagatedPoseProvider` with trapezoidal midpoint `SO(3)` gyro integration, `1 kHz` lever-arm-compensated specific-force (`accel_mps2`) velocity/position integration + online accelerometer bias observer, and adaptive complementary blending of `200 Hz` EKF position steps (cutting high-frequency gate shake from **`3.879 px` → `0.186 px` RMS**, hover shake from **`0.947 px` → `0.146 px`**, and `23.2 G` ground-crash peak slip from **`190.52 px` → `1.365 px`** with `100.0%` `ExactCubicSpline` lookups).
+- [ ] **Task 5.4 — Iterative Pilot-in-the-Loop Stress Sweeps & 5" Airframe Dynamics Tuning (`📍 YOU ARE HERE`):** Fly live ExpressLRS sessions (`./scripts/run_milestone4_live_acro.sh --window`) reviewing post-flight `ar_fpv_perf_analyzer` scorecards across tree-slalom occlusion masks, RF packet-loss bursts + canopy RTK multipath fault injection, and lighter 5" 6S thrust-to-weight/inertia tuning in Pegasus.
+
+---
+
+## Phase 3 (Milestone 6) — Physical 5" Airframe & `WFB-ng` RF Hardware Bring-Up (`⏳ DEFERRED TO PHASE 3`)
+
+- [ ] **Task 6.1 — Hardware FSYNC Camera-IMU Co-Mount & `Kalibr` Calibration:** Benchtop `120 Hz` global-shutter MIPI CSI camera (`AR0234`/`OV9782`) + housing-bolted `ICM-42688-P` SPI IMU FSYNC trigger validation (`|Δt_sync| ≤ 0.2 ms`).
+- [ ] **Task 6.2 — `WFB-ng` Raw Wi-Fi Monitor-Mode Link Integration:** `RTL8812AU/EU` `k=8, n=12` FEC injection + optional dual RTP extension header pose stamping into the Ubuntu 24.04 Ground Station.
+- [ ] **Task 6.3 — Outdoor Field Arena Mapping & Glass-to-Glass Photon Audit:** 3-minute pre-flight `.glb` mapping pass, Pad Origin Ritual field validation, and high-speed LED/oscilloscope photon-to-photon latency measurement (`≤ 30 ms`).

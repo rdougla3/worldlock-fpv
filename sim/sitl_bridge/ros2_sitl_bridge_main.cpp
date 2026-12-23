@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -42,9 +44,16 @@ extern "C" {
 #include "static_mesh_occlusion_provider.hpp"
 #include "udp_link_emulator.hpp"
 #include "vulkan_multiview_pipeline.hpp"
+#include "drm_lease_presenter.hpp"
 #include "windowed_swapchain_presenter.hpp"
 
 namespace {
+
+std::atomic<bool> g_sigint_received{false};
+
+void handle_sigint(int) noexcept {
+  g_sigint_received.store(true, std::memory_order_relaxed);
+}
 
 std::uint64_t ros_stamp_to_us(const builtin_interfaces::msg::Time& st) noexcept {
   return static_cast<std::uint64_t>(st.sec) * 1000000ULL +
@@ -171,10 +180,16 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
   Ros2SitlAirGroundBridge(
       const std::string& manifest_path,
       const std::string& grade_out_dir,
-      bool enable_window)
+      bool enable_window,
+      bool enable_drm = false,
+      const std::string& drm_connector = "HDMI-A-1",
+      bool record_masks = false)
       : Node("ar_fpv_ros2_sitl_bridge"),
         grade_out_dir_(grade_out_dir),
         enable_window_(enable_window),
+        enable_drm_(enable_drm),
+        drm_connector_(drm_connector),
+        record_masks_(record_masks),
         stamper_(imu_pose_provider_, 0) {
     std::ifstream mfs(manifest_path);
     if (!mfs.is_open()) {
@@ -414,6 +429,18 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     if (!transport_.initialize(vk_pipeline_, intr_, &udp_link_)) {
       throw std::runtime_error("Failed to initialize zero-copy InBandSeiVulkanVideoTransport");
     }
+    if (enable_drm_) {
+      ar_fpv::DrmLeaseConfig dcfg{};
+      dcfg.preferred_connector = drm_connector_;
+      dcfg.target_width = intr_.width;
+      dcfg.target_height = intr_.height;
+      if (drm_presenter_.initialize_direct_display(vk_pipeline_, dcfg)) {
+        std::printf("[ros2_bridge] %s\n", drm_presenter_.status_message().c_str());
+      } else {
+        std::printf("[ros2_bridge] DRM Lease status: %s\n",
+                    drm_presenter_.status_message().c_str());
+      }
+    }
     if (enable_window_ &&
         !win_presenter_.initialize_window(vk_pipeline_, intr_.width, intr_.height)) {
       throw std::runtime_error("Failed to open WindowedSwapchainPresenter");
@@ -547,7 +574,10 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     }
 
     const auto resolved = compositor_.process_frame(*pkt_opt);
-    const bool grade_this_frame = (!grade_out_dir_.empty() && phase == "acro_corridor");
+    const bool log_telemetry = (!grade_out_dir_.empty() && phase == "acro_corridor");
+    const bool grade_this_frame = (log_telemetry && record_masks_);
+    const bool capture_single_preview =
+        (log_telemetry && !record_masks_ && !saved_snapshot_png_ && cam_seq_idx == 480);
 
     std::vector<std::uint8_t> composited_rgba8;
     std::vector<std::uint8_t> bg_only_rgba8;
@@ -571,10 +601,26 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
         occlusion_provider_.expanded_triangles_enu(),
         virtual_gates_enu_,
         resolved.ar_opacity,
-        grade_this_frame ? &composited_rgba8 : nullptr,
+        (grade_this_frame || capture_single_preview) ? &composited_rgba8 : nullptr,
         &gpu_metrics);
     transport_.release_active_frame(pkt_opt->image.vk_wait_value);
 
+    if (capture_single_preview && !composited_rgba8.empty()) {
+      save_rgba8_png(
+          grade_out_dir_ + "/live_acro_visible_rotors_preview.png",
+          composited_rgba8,
+          intr_.width,
+          intr_.height);
+      saved_snapshot_png_ = true;
+    }
+
+    if (enable_drm_ && drm_presenter_.is_direct_scanout_active()) {
+      drm_presenter_.present_composited_frame(
+          vk_pipeline_.output_rgba_image_handle(),
+          resolved.T_world_cam,
+          resolved.T_world_cam,
+          pkt_opt->pose_header.t_exp_mid_us);
+    }
     if (enable_window_) {
       win_presenter_.present_composited_frame(
           vk_pipeline_.output_rgba_image_handle(),
@@ -619,13 +665,35 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
 
       const Eigen::Vector3d p_est = resolved.T_world_cam.translation();
       const Eigen::Quaterniond q_est = resolved.T_world_cam.unit_quaternion();
+      const auto rx_t = transport_.last_timings();
       graded_frames_json_.push_back(
           {
               {"frame_idx", cam_seq_idx},
               {"sei_t_exp_mid_us", pkt_opt->pose_header.t_exp_mid_us},
               {"p_enu_cam_est_m", {p_est.x(), p_est.y(), p_est.z()}},
               {"q_enu_cam_est_xyzw", {q_est.x(), q_est.y(), q_est.z(), q_est.w()}},
+              {"pose_lookup_mode", static_cast<int>(enc_res->access_unit.lookup_mode)},
+              {"coasted_sei", resolved.coasted_frames > 0},
+              {"nvenc_ms", enc_res->nvenc_encode_ms},
+              {"vk_decode_ms", rx_t.vk_video_decode_ms},
               {"mask_bin", std::string(mask_name)},
+              {"vulkan_gpu_ms", gpu_metrics.total_gpu_ms},
+          });
+    } else if (log_telemetry) {
+      // Zero-GPU-readback RAM telemetry logging (< 1 us CPU) for live pilot flight analysis!
+      const Eigen::Vector3d p_est = resolved.T_world_cam.translation();
+      const Eigen::Quaterniond q_est = resolved.T_world_cam.unit_quaternion();
+      const auto rx_t = transport_.last_timings();
+      graded_frames_json_.push_back(
+          {
+              {"frame_idx", cam_seq_idx},
+              {"sei_t_exp_mid_us", pkt_opt->pose_header.t_exp_mid_us},
+              {"p_enu_cam_est_m", {p_est.x(), p_est.y(), p_est.z()}},
+              {"q_enu_cam_est_xyzw", {q_est.x(), q_est.y(), q_est.z(), q_est.w()}},
+              {"pose_lookup_mode", static_cast<int>(enc_res->access_unit.lookup_mode)},
+              {"coasted_sei", resolved.coasted_frames > 0},
+              {"nvenc_ms", enc_res->nvenc_encode_ms},
+              {"vk_decode_ms", rx_t.vk_video_decode_ms},
               {"vulkan_gpu_ms", gpu_metrics.total_gpu_ms},
           });
     }
@@ -635,6 +703,9 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
 
   std::string grade_out_dir_;
   bool enable_window_ = false;
+  bool enable_drm_ = false;
+  std::string drm_connector_ = "HDMI-A-1";
+  bool record_masks_ = false;
   bool gpu_initialized_ = false;
 
   ar_fpv::KannalaBrandtIntrinsics intr_{};
@@ -651,6 +722,7 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
   ar_fpv::VulkanMultiviewPipeline vk_pipeline_;
   ar_fpv::InBandSeiVulkanVideoTransport transport_;
   ar_fpv::WindowedSwapchainPresenter win_presenter_;
+  ar_fpv::DrmLeasePresenter drm_presenter_;
   ar_fpv::ArCompositorEngine compositor_{pyr_cfg_};
   std::vector<ar_fpv::ColoredVertexEnu> virtual_gates_enu_;
 
@@ -704,6 +776,9 @@ int main(int argc, char** argv) {
   std::string manifest_path = "sim/isaac_pegasus/generated/arena_manifest.json";
   std::string grade_out_dir = "sim/grader/generated/ar_output";
   bool enable_window = false;
+  bool enable_drm = false;
+  bool record_masks = false;
+  std::string drm_connector = "HDMI-A-1";
   double timeout_s = 90.0;
 
   for (int i = 1; i < argc; ++i) {
@@ -714,16 +789,23 @@ int main(int argc, char** argv) {
       grade_out_dir = argv[++i];
     } else if (arg == "--window") {
       enable_window = true;
+    } else if (arg == "--drm") {
+      enable_drm = true;
+    } else if (arg == "--drm-connector" && i + 1 < argc) {
+      drm_connector = argv[++i];
+    } else if (arg == "--record-masks") {
+      record_masks = true;
     } else if (arg == "--timeout-s" && i + 1 < argc) {
       timeout_s = std::atof(argv[++i]);
     }
   }
 
   try {
+    std::signal(SIGINT, handle_sigint);
     auto node = std::make_shared<Ros2SitlAirGroundBridge>(
-        manifest_path, grade_out_dir, enable_window);
+        manifest_path, grade_out_dir, enable_window, enable_drm, drm_connector, record_masks);
     const auto t0 = std::chrono::steady_clock::now();
-    while (rclcpp::ok() && !node->finished()) {
+    while (rclcpp::ok() && !g_sigint_received.load(std::memory_order_relaxed) && !node->finished()) {
       for (int spin_burst = 0; spin_burst < 64; ++spin_burst) {
         rclcpp::spin_some(node);
       }

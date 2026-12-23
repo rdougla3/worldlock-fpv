@@ -19,9 +19,10 @@
 | **Operational Video Modes** | **`720p120` or `1080p90/120`** | Global-shutter sensor + `90/120 Hz` display (`1080p60` is bench-only). |
 | **Camera-IMU Exposure Sync** | **\|Δt_sync\| ≤ 0.5 ms** | Hardware FSYNC trigger + `Kalibr` / online time-offset verification. |
 | **Dynamic Registration Slip** | **< 3.0 px RMS** (`< 1.0 px` synthetic CI) | Evaluated during `400°/s` snap-rolls/pitches on a `120°+` fisheye feed. |
+| **High-Frequency Gate Stability** | **≤ 0.35 px RMS** (`> 15 Hz` shake) | Second-difference residual jitter across hover, cruise, and `200 Hz` EKF updates. |
 | **Occlusion Mask Accuracy** | **> 0.95 IoU** | Automated silhouette comparison against zero-latency ground truth. |
 | **Local Arena Pose Accuracy** | **≤ 3 cm** (`ENU` `x, y, z`), **≤ 0.25° RMS** (`R, P, Y`) | Relative to Launch Pad `(0, 0, 0)` origin across a `200 m` arena. |
-| **5" Airframe Payload Tiers** | **Tier B1: ~35–45 g** / **Tier B2: ~75–85 g** | B1: Single-RTK + Camera-SPI IMU; B2: `OpenVINS` + Single-RTK (canopy dropout resilience). |
+| **Active 5" Airframe Payload** | **Tier B2: ~75–85 g** (`~9.5 W`, Phase 3 BOM) | `RK3588S`/CM5 + Stereo GS Cam + `ICM-42688-P` SPI IMU + `OpenVINS` + `UM980` Single-RTK (`Tier B1: ~35–45 g` open-sky only). |
 
 ---
 
@@ -56,7 +57,7 @@
 1. **Local ENU Arena Origin:** All virtual gates and pre-scanned `.glb`/`.ply` occlusion meshes reside in local `ENU` meters centered at `(0, 0, 0)` on the Takeoff Launch Mat.
 2. **Ground-Surveyed True-ENU Vertical AprilTag Board:** A vertical AprilTag calibration board stands at a known rigid offset in front of the launch mat (remain visible under `+25°` to `+45°` fixed FPV camera uptilt). During pad setup, the board's normal vector is referenced in True Geographic `ENU` relative to the portable RTK Base across a `1.5–2.0 m` ground baseline (e.g., two RTK rover touches), locking True-North board azimuth to **`< 0.1°`** without relying on a short 5" airframe dual-antenna GNSS baseline.
 3. **3-Second Pre-Arm `solvePnP` Lock:** On the pad, `solvePnP` against the vertical board simultaneously locks local `(0, 0, 0)` camera height/translation (`< 1 cm`), pitch/roll, and True Geographic `ENU` yaw $R_{\text{ENU}\leftarrow\text{cam}}$ (`< 0.15°`).
-4. **In-Flight Tracking & Baro Suppression:** Single-antenna RTK (`ZED-F9P` / `UM980`, plus `p_gnss_imu` lever-arm compensation) pins drift-free `≤ 2–3 cm` `ENU` position while `EKF2` / `OpenVINS` maintains yaw in flight via IMU + horizontal velocity-course alignment. Barometer vertical fusion weight is suppressed whenever RTK Fixed + IMU/VIO are healthy.
+4. **In-Flight Tracking, NLOS Gating & Baro Suppression:** Single-antenna RTK (`ZED-F9P` / `UM980`, plus `p_gnss_imu` lever-arm compensation) pins drift-free `≤ 2–3 cm` `ENU` position while `OpenVINS` stereo fisheye VIO + Mahalanobis $\chi^2$ NLOS innovation gating rejects degraded tree-canopy multipath jumps (`> 4 cm`) and bridges zero-satellite canopy dropouts (`≤ 3 cm` RMSE across `22 m` @ `400°/s`). Barometer vertical fusion weight is suppressed whenever RTK Fixed or VIO is healthy.
 
 ---
 
@@ -64,7 +65,7 @@
 
 1. **Rigid Camera-Housing SPI IMU:** A dedicated `1 kHz` SPI IMU (`ICM-42688-P`) bolts directly to the camera housing (bypassing soft-mounted FC silicone gummies) and shares the hardware FSYNC monotonic microsecond clock domain with the global-shutter sensor.
 2. **`PoseRingBuffer` (Core Spline + Non-Blocking Twist Fallback):** Lock-free ring buffer storing `(t_us, T_world_cam, ω_cam_rdf, v_world)`. Evaluates a uniform cubic $C^2$ `Sophus::SE3d` B-spline at `t_exp_mid_us` whenever `t_latest >= t_exp_mid_us + dt_knot`, and falls back without blocking `NVENC` to short-horizon (`≤ 15 ms`) constant-twist extrapolation $T_{\text{latest}} \cdot \exp(\hat{\boldsymbol{\xi}}\,\Delta t)$ if upstream fusion lags.
-3. **`ImuPropagatedPoseProvider` (1 kHz Camera-IMU Tail Integrator & Bias Isolation):** Wraps delayed `EKF2`/`OpenVINS` states with a `~100 ms` ring of direct `1 kHz` camera-SPI `ICM-42688-P` samples, forward-integrating measured angular rates/accelerations up through `t_now > t_exp_mid_us` (`~25 µs` CPU) so measured knots always bracket `t_exp_mid_us`. Camera-IMU biases are **strictly isolated** from soft-mounted FC IMU biases: either the camera `ICM-42688-P` serves directly as the primary VIO/EKF IMU, or stationary turn-on `b_g_cam` is calibrated during the 3-second Pad Ritual and tracked via a lightweight residual attitude-error observer against delayed EKF orientations.
+3. **`ImuPropagatedPoseProvider` (1 kHz Camera-IMU Tail Integrator, Staircase Filter & Bias Isolation):** Wraps delayed `EKF2`/`OpenVINS` states with a `~100 ms` ring of direct `1 kHz` camera-SPI `ICM-42688-P` samples, forward-integrating trapezoidal midpoint angular rates and lever-arm-compensated specific force (`accel_mps2`) up through `t_now > t_exp_mid_us` (`~25 µs` CPU) so measured `ExactCubicSpline` knots always bracket `t_exp_mid_us`—even during high-G turns and crash impacts. Incoming `200 Hz` EKF anchors use adaptive complementary innovation blending to eliminate discrete GNSS/EKF position-staircase gate shake while keeping camera-IMU gyro/accel biases strictly isolated from soft-mounted FC IMU biases.
 
 ---
 
@@ -146,14 +147,17 @@ ar_fpv/
 ├── air/
 │   └── capture_stamper/      # CSI/Isaac frame grabber + FSYNC t_exp_mid_us lookup + NVENC H.265 + SEI
 ├── sim/
-│   ├── isaac_pegasus/        # Isaac Sim + Pegasus outdoor USD scene, ftheta rig, AprilTag board, mesh exporter
+│   ├── isaac_pegasus/        # Isaac Sim + Pegasus outdoor USD scene, ftheta rig, live PX4 acro runner
 │   ├── sitl_bridge/          # ROS 2 Jazzy UDPv4 Air-to-Ground SITL bridge (NVENC + SEI + UDP -> Vulkan Video)
+│   ├── controller/           # Linux evdev USB HID ExpressLRS controller driver & Actual-Rates mapper
+│   ├── benchmark/            # Tier B1 vs. Tier B2 tree-canopy multipath & GNSS-dropout benchmark
 │   ├── replay_runner/        # < 2 s offline self-contained .h265+SEI clip replay harness for fast C++20 CI
 │   ├── loopback_profiler/    # Hardware NVENC -> UDP -> zero-copy Vulkan Video NV12 -> Multiview profiler
 │   ├── injector/             # No-cheat 1 kHz IMU/RTK noise, lever-arm, clock-offset & netem RF jitter injector
 │   └── grader/               # Automated pixel-slip (< 3 px RMS) & occlusion (> 0.95 IoU) CI grader
 └── tools/
-    └── pad_calibrator/       # Ground-surveyed True-ENU vertical AprilTag board PnP + pad origin lock
+    ├── pad_calibrator/       # Ground-surveyed True-ENU vertical AprilTag board PnP + pad origin lock
+    └── perf_analyzer/        # Dual-stream flight blackbox & counterfactual error-attribution analyzer
 ```
 
 ### Milestone Acceptance Gates
@@ -161,3 +165,4 @@ ar_fpv/
 2. **Milestone 2 (Zero-Copy `NVENC` → SEI → `NVDEC`/Vulkan `NV12` Loopback):** Zero pose/frame desync under `netem` packet drops (verifying `au_seq` map eviction + `Policy β` 2-frame coasting) and `< 28 ms` loopback latency at `720p120` / `1080p90–120`.
 3. **Milestone 3 (No-Cheat Isaac Sim + Pegasus + PX4 Outdoor SITL & Pad Ritual):** `UDPv4` DDS bridge + `ftheta` parity verified, `ImuPropagatedPoseProvider` camera-IMU bias isolation active, ground-surveyed vertical AprilTag board locks True-ENU datum to `< 1 cm` / `< 0.15°`, passing `< 3.0 px` RMS slip and `> 0.95` occlusion IoU at `400°/s`.
 4. **Milestone 4 (Live Pilot-in-the-Loop Direct `DRM/KMS` Goggle Flight & Tier B1/B2 Benchmark):** Tear-tolerant `DRM_MODE_PAGE_FLIP_ASYNC` verified on `nvidia-drm` into direct-scanout `90/120 Hz` goggles + USB ExpressLRS controller; complete `Tier B1` (`Single-RTK + IMU`) vs. `Tier B2` (`OpenVINS + Single-RTK`) canopy-dropout benchmark.
+5. **Milestone 5 (Phase 2 Flight Blackbox, Counterfactual Attribution & Stability Hardening):** Every live & stress flight evaluated by `ar_fpv_perf_analyzer` passing `|Δt_eff| ≤ 1.0 ms` effective pose-to-photon lag, `≤ 0.35 px` RMS high-frequency gate shake (`≥ 98%` `ExactCubicSpline`), `< 3.0 px` dynamic maneuver slip, `> 0.95` static-mesh occlusion IoU, and bounded crash-impulse recovery prior to Phase 3 physical hardware bring-up.

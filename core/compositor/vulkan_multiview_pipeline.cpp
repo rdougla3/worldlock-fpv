@@ -491,7 +491,8 @@ bool VulkanMultiviewPipeline::initialize(
   std::vector<const char*> inst_exts;
   for (const char* cand : {"VK_KHR_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface",
                            "VK_KHR_wayland_surface", "VK_KHR_display",
-                           "VK_EXT_direct_mode_display", "VK_EXT_acquire_drm_display"}) {
+                           "VK_EXT_direct_mode_display", "VK_EXT_acquire_drm_display",
+                           "VK_EXT_acquire_xlib_display"}) {
     if (has_inst_ext(cand)) {
       inst_exts.push_back(cand);
     }

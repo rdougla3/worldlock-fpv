@@ -74,6 +74,7 @@ class ImuPropagatedPoseProvider final : public IPoseProvider {
 
   mutable std::mutex mutex_;
   Eigen::Vector3d b_g_cam_rdf_ = Eigen::Vector3d::Zero();
+  Eigen::Vector3d b_a_cam_rdf_ = Eigen::Vector3d::Zero();
   bool has_anchor_ = false;
   StampedPoseState anchor_state_{};
   std::deque<CameraImuSample> imu_tail_;

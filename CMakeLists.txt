@@ -83,12 +83,15 @@ add_subdirectory(providers/transport_sei)
 
 # Air-unit capture/stamper, SITL replay/loopback harnesses & pre-arm pad calibration tools
 add_subdirectory(air/capture_stamper)
+add_subdirectory(sim/controller)
 add_subdirectory(sim/injector)
+add_subdirectory(sim/benchmark)
 add_subdirectory(sim/grader)
 add_subdirectory(sim/sitl_bridge)
 add_subdirectory(sim/replay_runner)
 add_subdirectory(sim/loopback_profiler)
 add_subdirectory(tools/pad_calibrator)
+add_subdirectory(tools/perf_analyzer)
 
 if(AR_FPV_BUILD_TESTS)
   enable_testing()

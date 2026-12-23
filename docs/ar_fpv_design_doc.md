@@ -50,10 +50,10 @@ At `1920×1080` width and 120° HFOV ($f_{\text{eq}} = \frac{960}{\pi/3} \approx
 | **Dev OS & SITL Stack** | **Native Ubuntu 24.04 LTS (`noble`)** + **NVIDIA Isaac Sim + Pegasus Simulator + PX4 SITL + ROS 2 Jazzy** (`UDPv4` DDS boundary + `< 2 s` Offline Clip Replay Runner) | Hardware-in-the-Loop (HITL) + benchtop `WFB-ng` RF testing directly on the same Ubuntu 24.04 workstation |
 
 > [!NOTE]
-> **5" Air-Unit Payload Sub-Tiers to Benchmark in SITL:**
-> Because 5" agility is a soft constraint—and True-ENU pad heading is locked optically via the ground-surveyed vertical AprilTag board rather than carrying a second GNSS antenna—SITL will evaluate two lighter air-side localization weights before hardware purchase:
-> - **Tier B1 (~35–45 g Ultra-Light):** OpenIPC/Radxa Zero 3W + Global-Shutter Cam + Rigid `ICM-42688-P` Camera-SPI IMU + Single-Antenna RTK (`ZED-F9P` / `UM980`) fused with `EKF2` (no onboard VIO compute needed in open sky).
-> - **Tier B2 (~75–85 g Canopy-Resilient):** RPi CM5 / Radxa CM5 (`RK3588S`) running `OpenVINS` + Single-Antenna RTK—bridges temporary RTK multipath/dropouts near tree lines and carries directly into post-MVP indoor flight.
+> **5" Air-Unit Payload Sub-Tiers & Milestone 4 Canopy Benchmark Decision:**
+> Because 5" agility is a soft constraint—and True-ENU pad heading is locked optically via the ground-surveyed vertical AprilTag board rather than carrying a second GNSS antenna—Milestone 4 (`ar_fpv_tier_b1_b2_benchmark`) evaluated both air-side localization weights across a `2.0 s` (`22 m` @ `11 m/s`, `410°/s` peak acro snap-roll) tree-canopy corridor:
+> - **Tier B1 (~35–45 g / ~4.5 W Ultra-Light — Open-Sky Only):** OpenIPC/Radxa Zero 3W + Global-Shutter Cam + Rigid `ICM-42688-P` Camera-SPI IMU + Single-Antenna RTK (`ZED-F9P` / `UM980`) fused with `EKF2`. Holds `1.32 cm` RMSE (`0.85 px` @ 720p) in open-sky `RTK Fixed`, but violates the `3.0 cm` budget within `0.30 s` under tree-canopy NLOS multipath (`11.97 cm` RMSE, `8.76 px` slip) and within `0.46 s` during complete canopy GNSS dropout (`22.20 cm` RMSE, `49.00 cm` max, `18.30 px` slip).
+> - **Tier B2 (~75–85 g / ~9.5 W Canopy-Resilient — Locked Primary Phase 2 BOM):** Radxa/RPi CM5 (`RK3588S`) + `11 cm` Synchronized Global-Shutter Stereo Pair + Rigid `ICM-42688-P` Camera-SPI IMU + `OpenVINS` Stereo VIO + Single-Antenna RTK (`UM980`). Holds **`1.91 cm` RMSE (`1.22 px`)** in open sky, **`2.95 cm` RMSE (`2.32 px`)** under `80%` NLOS tree-canopy multipath via Mahalanobis $\chi^2$ rejection, and **`2.36 cm` RMSE (`1.63 px` @ 720p / `2.45 px` @ 1080p)** across a complete `2.0 s` (`22 m`) zero-satellite canopy blackout while carrying directly into post-MVP indoor flight.
 
 ---
 
@@ -367,4 +367,26 @@ ar_fpv/
 3. **Milestone 3 — Full "No-Cheat" Isaac Sim + Pegasus + PX4 Outdoor SITL, `Option 5A` Camera-IMU Wrapper & Pad Ritual:**
    - Build the outdoor semi-structured USD scene (terrain, trees, launch mat + ground-surveyed True-ENU vertical AprilTag board) in Isaac Sim (`ftheta` odd-power mapped) + Pegasus + ROS 2 Jazzy (`FASTDDS_BUILTIN_TRANSPORTS=UDPv4` DDS boundary) + PX4 SITL (`RTX - Real-Time` mode). Add `ImuPropagatedPoseProvider` (`Option 5A` 1 kHz camera-IMU tail integration with isolated camera-IMU bias calibration) and `PX4 NED/FRD ↔ ENU/FLU` + USD `↔ RDF` adapters, execute vertical-board `solvePnP` True-ENU origin/yaw lock, fly scripted 400°/s acro maneuvers, and pass `< 3 px` pixel-slip and `> 0.95` occlusion IoU grading.
 4. **Milestone 4 — Live Pilot-in-the-Loop Direct `DRM/KMS` Async-Flip Goggle & Controller Flight Test:**
-   - Verify `DRM_MODE_PAGE_FLIP_ASYNC` on `nvidia-drm` via `DrmLeasePresenter` on dedicated zero-frame-buffer `90/120 Hz` HDMI/DP FPV goggles + USB ExpressLRS radio on Ubuntu 24.04 to fly the simulated 5" quad through virtual gates weaving behind trees; run the Tier B1 (`Single-RTK + Camera-SPI IMU`, ~35–45 g) vs. Tier B2 (`OpenVINS + Single-RTK`, ~75–85 g) canopy-dropout benchmark.
+   - Verify `DRM_MODE_PAGE_FLIP_ASYNC` on `nvidia-drm` via `DrmLeasePresenter` (`VK_EXT_acquire_drm_display` + `VK_EXT_acquire_xlib_display` + `VK_PRESENT_MODE_IMMEDIATE_KHR` on `card1-HDMI-A-1`, `id=772`) on dedicated zero-frame-buffer `90/120 Hz` HDMI/DP FPV goggles + USB HID ExpressLRS radio (`sim/controller/elrs_hid_controller` + `sim/isaac_pegasus/run_live_px4_acro_sitl.py`) on Ubuntu 24.04; lock Phase 2 BOM via the quantitative Tier B1 vs. Tier B2 canopy-dropout benchmark:
+
+| Payload Tier | Canopy RTK Regime (`2.0 s` / `22 m` @ `410°/s`) | 3D Pos RMSE | Max Pos Drift | Att RMSE | `720p` Gate Slip | `1080p` Gate Slip | Time to `> 3 cm` | Arena Budget Gate |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Tier B1 (`~40 g`)** | Open-Sky `RTK Fixed` | `1.32 cm` | `2.16 cm` | `0.039°` | `0.85 px` | `1.28 px` | `never` | **PASS** |
+| **Tier B2 (`~80 g`)** | Open-Sky `RTK Fixed` | `1.91 cm` | `2.97 cm` | `0.054°` | `1.22 px` | `1.83 px` | `never` | **PASS** |
+| **Tier B1 (`~40 g`)** | Tree-Line `Canopy Multipath` | `11.97 cm` | `27.93 cm` | `0.056°` | `8.76 px` | `13.14 px` | `0.30 s` | **DRIFT** |
+| **Tier B2 (`~80 g`)** | Tree-Line `Canopy Multipath` | `2.95 cm` | `5.44 cm` | `0.043°` | `2.32 px` | `3.48 px` | `0.72 s` | **PASS** |
+| **Tier B1 (`~40 g`)** | Dense Canopy `GNSS Dropout` | `22.20 cm` | `49.00 cm` | `0.030°` | `18.30 px` | `27.45 px` | `0.46 s` | **DRIFT** |
+| **Tier B2 (`~80 g`)** | Dense Canopy `GNSS Dropout` | `2.36 cm` | `4.61 cm` | `0.049°` | `1.63 px` | `2.45 px` | `1.48 s` | **PASS** |
+
+5. **Phase 2 (Milestone 5) — Flight Blackbox, Counterfactual Error Attribution & Stability Hardening (Pre-Hardware Gate; Physical Bring-Up Moved to Phase 3):**
+   - Live human pilot ExpressLRS flights immediately exposed both **real estimator/pipeline weaknesses** (`200 Hz` EKF position-staircase gate shaking and `ImuPropagatedPoseProvider` constant-velocity drift during high-G/crash impacts) and **SITL-only harness artifacts** (an unparented world-frame camera prim lagging PhysX so the oversized 3DR Iris mesh slid in front of the lens, plus `+27.50 ms` uncompensated Omniverse Hydra double-buffer + clock lag).
+   - `tools/perf_analyzer/ar_fpv_perf_analyzer` records zero-GPU-readback flight blackboxes on every live or automated flight and decomposes screen-space pixel error into **High-Frequency Gate Shake (`> 15 Hz`)**, **Cross-Correlated Effective Pipeline Lag (`Δt_eff`)**, **Rotation-Only vs. Translation-Only Slip**, **Crash-Impulse Transients (`> 3.8 G`)**, and **World-Mesh Occlusion IoU** (while flagging detached-camera self-occlusion strictly as a SITL harness sanity check):
+
+| Diagnostic Metric (`7.89 s`, `948` frames, `~494°–576°/s` peak, `23–65 G` crash) | Unmodified Live Baseline (`--legacy-baseline`) | Phase 2 Hardened Pipeline (Default) | Phase 2 Gate |
+| :--- | :---: | :---: | :---: |
+| **Effective Pose-to-Photon Lag (`Δt_eff`)** | `+27.50 ms` (`64.15 px` slip) | **`+0.00 ms` (`0.000 px`)** | `\|Δt_eff\| ≤ 1.0 ms` |
+| **High-Frequency Gate Shake (`> 15 Hz`)** | `3.879 px` RMS (`0.947 px` hover) | **`0.186 px` RMS (`0.146 px` hover)** | `≤ 0.35 px` RMS |
+| **`ExactCubicSpline` Lookup Health** | `0.0%` (`948` `TwistFallback`) | **`100.0%` (`0` `TwistFallback`)** | `≥ 98.0%` |
+| **Overall Dynamic Registration Slip** | `68.745 px` RMS (`153.0 px` P95) | **`1.333 px` RMS (`1.691 px` P95)** | `< 3.00 px` RMS |
+| **Crash / Hard-Impact Slip (`> 3.8 G`)** | `98.192 px` RMS (`190.5 px` peak) | **`1.441 px` RMS (`2.296 px` peak, `8.3 ms` rec)** | Bounded |
+| *SITL Rig Sanity (Visible Airframe + Rotors)* | *`up to 100%` FOV (detached prim drifted)* | *`13.54%` swept prop corners (`0.0000%` delta)* | *`≤ 15.0%` & `≤ 0.05%` delta* |

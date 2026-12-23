@@ -190,23 +190,58 @@ void ImuPropagatedPoseProvider::push_camera_imu_sample(const CameraImuSample& sa
 
 void ImuPropagatedPoseProvider::push_delayed_fused_state(const StampedPoseState& fused_state) {
   std::lock_guard<std::mutex> lock(mutex_);
-  // Lightweight residual gyro-bias observer comparing prior IMU-propagated orientation against
-  // newly arrived fused orientation (keeps camera-SPI IMU bias strictly isolated from FC IMU).
-  if (has_anchor_) {
+  StampedPoseState blended_anchor = fused_state;
+
+  // Residual camera-IMU bias observer & kinematic complementary innovation smoothing:
+  // Suppresses 200 Hz discrete GNSS/EKF position staircase jitter (+/-4-15 mm white steps every
+  // 5 ms that otherwise shake nearby virtual gates by 1-3 px!) while tracking high-G & crash
+  // dynamics smoothly via 1 kHz camera-SPI IMU specific-force + gyro propagation.
+  if (has_anchor_ && fused_state.t_us > anchor_state_.t_us) {
     const auto predicted = propagated_ring_.query_pose_at(fused_state.t_us);
-    if (predicted.mode == PoseLookupMode::kExactCubicSpline &&
-        fused_state.t_us > anchor_state_.t_us) {
+    if (predicted.mode == PoseLookupMode::kExactCubicSpline) {
       const double dt_s = static_cast<double>(fused_state.t_us - anchor_state_.t_us) * 1e-6;
       if (dt_s > 1e-4 && dt_s < 0.25) {
         const Eigen::Vector3d rot_err_rdf =
             (fused_state.T_world_cam.so3().inverse() * predicted.state.T_world_cam.so3()).log();
-        constexpr double kBiasGain = 0.02;
-        b_g_cam_rdf_ += kBiasGain * (rot_err_rdf / dt_s);
+        constexpr double kGyroBiasGain = 0.02;
+        b_g_cam_rdf_ += kGyroBiasGain * (rot_err_rdf / dt_s);
+
+        const Eigen::Vector3d vel_err_enu =
+            predicted.state.v_world_enu - fused_state.v_world_enu;
+        const Eigen::Vector3d accel_err_rdf =
+            predicted.state.T_world_cam.so3().inverse() * (vel_err_enu / dt_s);
+        constexpr double kAccelBiasGain = 0.015;
+        b_a_cam_rdf_ += kAccelBiasGain * accel_err_rdf;
+        for (int a = 0; a < 3; ++a) {
+          b_a_cam_rdf_[a] = std::clamp(b_a_cam_rdf_[a], -0.60, +0.60);
+        }
+
+        // Adaptive complementary blend: smooths sub-2cm white GNSS staircase noise (alpha=0.28)
+        // while opening smoothly to 1.0 on genuine large (>6 cm) innovations!
+        const Eigen::Vector3d p_pred_body = predicted.state.T_world_body.translation();
+        const Eigen::Vector3d p_meas_body = fused_state.T_world_body.translation();
+        const double pos_innov_m = (p_meas_body - p_pred_body).norm();
+        const double alpha_pos = std::clamp(0.28 + (pos_innov_m / 0.06) * 0.72, 0.28, 1.0);
+        const Eigen::Vector3d p_blended_body =
+            (1.0 - alpha_pos) * p_pred_body + alpha_pos * p_meas_body;
+
+        const double rot_innov_rad = rot_err_rdf.norm();
+        const double alpha_rot = std::clamp(0.35 + (rot_innov_rad / 0.02) * 0.65, 0.35, 1.0);
+        const Eigen::Vector3d body_rot_diff =
+            (predicted.state.T_world_body.so3().inverse() * fused_state.T_world_body.so3()).log();
+        const Sophus::SO3d R_blended_body =
+            predicted.state.T_world_body.so3() * Sophus::SO3d::exp(alpha_rot * body_rot_diff);
+
+        blended_anchor.T_world_body =
+            Sophus::SE3d(R_blended_body.unit_quaternion(), p_blended_body);
+        blended_anchor.T_world_cam = blended_anchor.T_world_body * T_body_cam_;
+        blended_anchor.v_world_enu =
+            0.35 * predicted.state.v_world_enu + 0.65 * fused_state.v_world_enu;
       }
     }
   }
 
-  anchor_state_ = fused_state;
+  anchor_state_ = blended_anchor;
   has_anchor_ = true;
 
   // Prune IMU samples older than 100 ms before anchor
@@ -219,22 +254,48 @@ void ImuPropagatedPoseProvider::push_delayed_fused_state(const StampedPoseState&
 void ImuPropagatedPoseProvider::rebuild_propagated_tail_locked() {
   propagated_ring_.push_state(anchor_state_);
   StampedPoseState cur = anchor_state_;
+  Eigen::Vector3d prev_omega_rdf = cur.omega_cam_rdf;
+  bool have_prev_omega = true;
+  const Eigen::Vector3d g_up_enu(0.0, 0.0, 9.80665);
+  const Eigen::Vector3d p_body_cam_flu = T_body_cam_.translation();
 
   for (const CameraImuSample& imu : imu_tail_) {
     if (imu.t_us <= cur.t_us) {
+      prev_omega_rdf = imu.gyro_rad_s - b_g_cam_rdf_;
+      have_prev_omega = true;
       continue;
     }
     const double dt_s = static_cast<double>(imu.t_us - cur.t_us) * 1e-6;
     const Eigen::Vector3d omega_unbiased_rdf = imu.gyro_rad_s - b_g_cam_rdf_;
+    const Eigen::Vector3d omega_mid_rdf =
+        have_prev_omega ? (0.5 * (prev_omega_rdf + omega_unbiased_rdf)) : omega_unbiased_rdf;
+    prev_omega_rdf = omega_unbiased_rdf;
+    have_prev_omega = true;
 
+    const Sophus::SO3d R_world_cam_mid =
+        cur.T_world_cam.so3() * Sophus::SO3d::exp(0.5 * omega_mid_rdf * dt_s);
     const Sophus::SO3d R_world_cam_next =
-        cur.T_world_cam.so3() * Sophus::SO3d::exp(omega_unbiased_rdf * dt_s);
+        cur.T_world_cam.so3() * Sophus::SO3d::exp(omega_mid_rdf * dt_s);
     const Sophus::SO3d R_world_body_next = R_world_cam_next * T_cam_body_.so3();
 
-    // Propagate body CG translation cleanly and re-apply rigid camera lever arm T_body_cam_
-    // so high-rate 400 deg/s snap-rolls preserve exact body-to-camera lever-arm kinematics.
+    // Integrate 1 kHz camera-SPI specific force (accel_mps2) if valid (||f|| > 0.1 m/s^2),
+    // removing gravity and camera lever-arm centripetal acceleration so high-G turns & crash
+    // impacts track body CG velocity & position accurately across the EKF fusion delay!
+    Eigen::Vector3d a_body_enu = Eigen::Vector3d::Zero();
+    if (imu.accel_mps2.squaredNorm() > 0.01) {
+      const Eigen::Vector3d f_unbiased_rdf = imu.accel_mps2 - b_a_cam_rdf_;
+      const Eigen::Vector3d a_cam_enu = (R_world_cam_mid * f_unbiased_rdf) - g_up_enu;
+      const Eigen::Vector3d omega_body_flu = T_body_cam_.so3() * omega_mid_rdf;
+      const Eigen::Vector3d a_cent_flu =
+          omega_body_flu.cross(omega_body_flu.cross(p_body_cam_flu));
+      const Sophus::SO3d R_world_body_mid = R_world_cam_mid * T_cam_body_.so3();
+      a_body_enu = a_cam_enu - (R_world_body_mid * a_cent_flu);
+    }
+
     const Eigen::Vector3d p_body_next =
-        cur.T_world_body.translation() + cur.v_world_enu * dt_s;
+        cur.T_world_body.translation() + cur.v_world_enu * dt_s +
+        0.5 * a_body_enu * (dt_s * dt_s);
+    cur.v_world_enu += a_body_enu * dt_s;
     cur.T_world_body = Sophus::SE3d(R_world_body_next.unit_quaternion(), p_body_next);
     cur.T_world_cam = cur.T_world_body * T_body_cam_;
     cur.omega_cam_rdf = omega_unbiased_rdf;

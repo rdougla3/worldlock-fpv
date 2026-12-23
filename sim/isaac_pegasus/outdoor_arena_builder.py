@@ -565,6 +565,7 @@ def populate_isaac_usd_stage(stage, board_png_path: Path, arena_verts: np.ndarra
     UsdGeom.PrimvarsAPI(mat).CreatePrimvar(
         "displayColor", Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.constant
     ).Set([Gf.Vec3f(0.18, 0.22, 0.28)])
+    UsdPhysics.CollisionAPI.Apply(mat.GetPrim())
 
     # 4. Ground-Surveyed True-ENU Vertical AprilTag Calibration Board
     bspec = calibration_board_spec()

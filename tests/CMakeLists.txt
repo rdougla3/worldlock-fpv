@@ -60,4 +60,24 @@ if(AR_FPV_ENABLE_VULKAN)
     )
     add_test(NAME test_milestone3_pad_and_injector COMMAND test_milestone3_pad_and_injector)
   endif()
+
+  add_executable(test_milestone4_drm_elrs_and_tiers test_milestone4_drm_elrs_and_tiers.cpp)
+  target_link_libraries(test_milestone4_drm_elrs_and_tiers PRIVATE
+    ar_fpv_interfaces
+    ar_fpv_camera_models
+    ar_fpv_compositor
+    ar_fpv_presenter_drm
+    ar_fpv_elrs_controller
+    ar_fpv_tier_benchmark
+  )
+  add_test(NAME test_milestone4_drm_elrs_and_tiers COMMAND test_milestone4_drm_elrs_and_tiers)
+endif()
+
+if(TARGET ar_fpv_perf_analyzer_lib)
+  add_executable(test_milestone5_perf_analyzer test_milestone5_perf_analyzer.cpp)
+  target_link_libraries(test_milestone5_perf_analyzer PRIVATE
+    ar_fpv_perf_analyzer_lib
+    ar_fpv_interfaces
+  )
+  add_test(NAME test_milestone5_perf_analyzer COMMAND test_milestone5_perf_analyzer)
 endif()
