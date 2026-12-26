@@ -1,10 +1,10 @@
 # WorldLock FPV (`ar_fpv`) — Physical 5" 6S Drone Bill of Materials (Phase 3 / Milestone 6)
 
 > [!IMPORTANT]
-> **Architecture Alignment:**
-> This BOM implements the **Phase 3 (Milestone 6)** physical 5" 6S airframe and field kit specified in [ar_fpv_source_of_truth.md](ar_fpv_source_of_truth.md) and locked by the Milestone 4 canopy-dropout benchmark (`Task 4.3` in [milestone_tasks.md](milestone_tasks.md)):
-> - **Locked Primary Air Payload:** **Tier B2 (`~81 g`, `~9.6 W`)** — `RK3588S` (`CM5`) + synchronized `11 cm` global-shutter fisheye stereo pair + camera-housing-bolted `ICM-42688-P` SPI IMU + `UM980` / `ZED-F9P` single-antenna multi-band RTK + `RTL8812EU` `WFB-ng` raw RF link.
-> - **Hard System Budgets Supported:** `≤ 30 ms` glass-to-glass (`720p120` / `1080p90–120`), `|Δt_sync| ≤ 0.2 ms` hardware `FSYNC`, `≤ 3 cm` local `ENU` position across open-sky / multipath / 2 s canopy blackout, and `~600–620 g` acro AUW (`~10:1` thrust-to-weight on 6S).
+> **Architecture Alignment (Single-Camera Current Runtime Baseline):**
+> This BOM implements the **Phase 3 (Milestone 6)** physical 5" 6S airframe and field kit matching the active single-camera C++20 runtime (`ar_fpv_ros2_sitl_bridge`, `ImuPropagatedPoseProvider`, `PadCalibrator`, and Parallel Track M `Single-Camera RTK-SfM/MVS` in [ar_fpv_source_of_truth.md](ar_fpv_source_of_truth.md), [milestone_tasks.md](milestone_tasks.md), and [arena_mapping_pipeline.md](arena_mapping_pipeline.md)):
+> - **Primary Air Payload (`~69.0 g`, `~9.1 W`):** `RK3588S` (`Radxa CM5`, keeping a 2nd MIPI CSI-2 port open for future VIO expansion) + **single** `120 Hz` global-shutter fisheye camera (`AR0234CS`) + camera-bracket-bolted `ICM-42688-P` `1 kHz` SPI IMU + `UM980` / `ZED-F9P` single-antenna multi-band RTK + `RTL8812EU` `WFB-ng` raw RF link.
+> - **Hard System Budgets Supported:** `≤ 30 ms` glass-to-glass (`720p120` / `1080p90–120`), `|Δt_sync| ≤ 0.2 ms` hardware `FSYNC`, `≤ 3 cm` local `ENU` position across open-sky and Mahalanobis-gated tree-canopy multipath (`18/18` Phase 2 gates), single-camera pre-flight `.glb` mapping, and `~585–600 g` acro AUW (`~10.5:1` thrust-to-weight on 6S).
 
 ---
 
@@ -12,42 +12,44 @@
 
 | Subsystem Group | Mass (g) | Avg Power (W) | Est. Unit Cost (USD) | Notes |
 | :--- | :---: | :---: | :---: | :--- |
-| **A. Tier B2 AR Compute, Vision, RTK & `WFB-ng` Payload** | **81.5 g** | **9.6 W** | **\$347 – \$435** | Locked canopy-resilient AR payload (`75–85 g` target) |
+| **A. Primary Single-Camera AR Compute, RTK & `WFB-ng` Payload** | **69.0 g** | **9.1 W** | **\$290 – \$390** | Matches active single-cam flight + Track M mapping stack |
 | **B. 5" 6S Airframe, Propulsion & PX4 Flight Control** | **311.5 g** | *Propulsion* | **\$318 – \$405** | Dry airframe + motors + H743 FC + 60A ESC + ELRS |
-| **Dry Drone Total (Airframe + Tier B2 Payload, No LiPo)** | **393.0 g** | **~12.5 W** *(avionics)* | **\$665 – \$840** | Ready for mission-matched 6S LiPo pack |
-| **C1. 6S Acro / AR Racing LiPo (`1100–1300 mAh 6S`)** | **+205.0 g** | — | **\$32 – \$42** | **`598.0 g` Acro AUW** (`~10.3:1` TWR, matches `fpv5_6s`) |
-| **C2. 6S Arena Mapping LiPo (`1550–1800 mAh 6S`, Track M)** | *(268.0 g alt)* | — | **\$42 – \$55** | **`661.0 g` Mapping AUW** (`6–8 min` tame oblique scan) |
+| **Dry Drone Total (Airframe + Primary AR Payload, No LiPo)** | **380.5 g** | **~12.0 W** *(avionics)* | **\$608 – \$795** | Ready for mission-matched 6S LiPo pack |
+| **C1. 6S Acro / AR Racing LiPo (`1200–1300 mAh 6S`)** | **+205.0 g** | — | **\$32 – \$42** | **`585.5 g` Acro AUW** (`~10.5:1` TWR, matches `fpv5_6s`) |
+| **C2. 6S Arena Mapping LiPo (`1550–1800 mAh 6S`, Track M)** | *(268.0 g alt)* | — | **\$42 – \$55** | **`648.5 g` Mapping AUW** (`6–8 min` tame oblique scan) |
 | **D. Pad Origin Ritual, RTK Base & Ground Station Peripherals** | *Ground* | *Ground* | **\$815 – \$1,310** | Excludes existing Ubuntu 24.04 RTX 4070 SUPER PC |
+
+*(Optional Future Expansion — Right-Eye Stereo VIO Add-On: `+12.5 g`, `+0.5 W`, `+\$57 – \$85` if onboard `OpenVINS` stereo VIO is later added for multi-second zero-satellite GNSS blackouts.)*
 
 ---
 
-## 2. Airborne Subsystem A — Tier B2 AR Sensing, Compute & RF Payload (`~81.5 g`, `~9.6 W`)
+## 2. Airborne Subsystem A — Primary Single-Camera AR Sensing, Compute & RF Payload (`~69.0 g`, `~9.1 W`)
 
 > [!CAUTION]
 > **Non-Negotiable Mechanical & Timing Rules (Tasks 6.1 & 6.2):**
 > 1. **Global Shutter Only:** Never substitute rolling-shutter MIPI sensors (`IMX219`/`IMX477`/`IMX708`); `12 ms` row skew shears fisheye gates during `400°–540°/s` snap-rolls.
-> 2. **Rigid Camera-IMU Co-Mount:** The `ICM-42688-P` SPI IMU **must bolt directly to the rigid stereo camera bar** (zero silicone gummies between lenses and IMU) so `Kalibr` extrinsics $T_{\text{cam}}^{\text{imu}}$ remain invariant under `> 5 G` turns and propwash.
-> 3. **Hardware `FSYNC` Microsecond Domain:** Drive both image sensors' `FSYNC` pins and the `ICM-42688-P` `FSYNC`/`CLKIN` interrupt from the same hardware timer (`|Δt_sync| ≤ 0.2 ms`), recording exposure **midpoint** `t_exp_mid_us = t_trig_us + 0.5 * t_exp_dur_us`.
+> 2. **Rigid Camera-IMU Co-Mount:** The `ICM-42688-P` SPI IMU **must bolt directly to the rigid metal/CF camera bracket** (zero silicone gummies between lens housing and IMU) so `Kalibr` extrinsics $T_{\text{cam}}^{\text{imu}}$ remain invariant under `> 5 G` turns and propwash.
+> 3. **Hardware `FSYNC` Microsecond Domain:** Drive the `AR0234CS` `FSYNC` pin and the `ICM-42688-P` `FSYNC`/`CLKIN` pin from the same hardware timer (`|Δt_sync| ≤ 0.2 ms`), recording exposure **midpoint** `t_exp_mid_us = t_trig_us + 0.5 * t_exp_dur_us`.
 
 | Line | Component | Recommended Part / Model | Qty | Mass (g) | Power (W) | Est. Cost | Interface & Architectural Role |
 | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **A1** | **Air Companion SoC Module** | **Radxa CM5** (`Rockchip RK3588S`, 8 GB LPDDR5, 64 GB eMMC) | 1 | 13.0 | 5.0 | \$85 – \$105 | Hardware H.265 `MPP` low-latency encoder (`0` B-frames, intra-refresh + `116 B` `PREFIX_SEI_NUT`), `OpenVINS` stereo VIO, `ImuPropagatedPoseProvider` (`1 kHz` tail). |
-| **A2** | **Lite CSI/USB Carrier + Heatsink** | **Radxa CM5 IO / Custom Stripped Carrier** (2× 4-lane MIPI CSI-2, SPI, 2× UART, USB 3.0) + low-profile CNC aluminum finned heatsink | 1 | 16.0 | 0.5 | \$35 – \$55 | Exposes dual MIPI CSI-2, dedicated hardware `SPI` + `GPIO FSYNC`, `UART` (`PX4` + `UM980`), and `USB 3.0` (`WFB-ng` NIC). |
-| **A3** | **Primary FPV + VIO Color Global-Shutter Camera** | **onsemi `AR0234CS`** MIPI CSI-2 Module (`1920×1200`, `1080p90/120` & `720p120` color global-shutter, external `FSYNC` input) — e.g., Arducam /veye `AR0234` M12 bare module *(Alt: `OV9782` `720p120` color GS)* | 1 | 6.5 | 0.7 | \$55 – \$70 | Live pilot video feed + left VIO eye + `tag36h11` Pad Ritual + Track M single-cam SfM/MVS capture. Mounted at `p_body_cam_flu = [+0.11, 0, +0.035] m` (or `+0.055 m` left on stereo bar), `+28°` uptilt. |
-| **A4** | **Secondary Stereo VIO Global-Shutter Camera** | **OmniVision `OV9782` or `OV9282`** MIPI CSI-2 Module (`1280×800 @ 120 Hz` global-shutter, slave `FSYNC` pin-strapped to `A3`) *(or matched 2nd `AR0234CS`)* | 1 | 5.5 | 0.5 | \$35 – \$55 | Right stereo VIO eye (`11.0 cm` rigid horizontal baseline) enabling metric scale lock across zero-satellite tree-canopy blackouts. |
-| **A5** | **Matched Equidistant Fisheye M12 Lenses** | **Low-Distortion-Drift Metal M12 Fisheye Lenses** (`130°–140°` HFOV, `f ≈ 1.8–2.1 mm`, `F2.0`, IR-cut on color cam, lock-ring + Loctite 222) | 2 | 6.0 *(pair)* | — | \$28 – \$40 | Calibrated with `Kalibr` `pinhole-equi` (`kb4`). Metal barrels + threadlocked focus rings prevent thermal/crash focus shift. |
-| **A6** | **Camera-Housing Rigid `1 kHz` SPI IMU** | **TDK InvenSense `ICM-42688-P` Custom/Breakout PCB** (`SPI` up to 24 MHz, `32 kHz` external `CLKIN` / `FSYNC`, dedicated ultra-low-noise `3.3 V` LDO `TPS7A2033`) | 1 | 2.5 | 0.1 | \$10 – \$15 | Rigidly M2-bolted directly to `A7` camera bar. Feeds `1 kHz` unbiased gyro/accel tail into `ImuPropagatedPoseProvider` (strictly isolated from soft-mounted FC IMU biases). |
-| **A7** | **Rigid `11 cm` Stereo Camera-IMU Bar** | **7075-T6 CNC Aluminum or SLS PA12-CF Monolithic Stereo Bar** (`110 mm` lens spacing, `+28°` fixed pitch index pins, M2 brass inserts for `ICM-42688-P`) | 1 | 8.5 | — | \$20 – \$30 | Couples left/right M12 lens mounts and `ICM-42688-P` into a single structural rigid body bolted straight to the carbon frame standoffs. |
-| **A8** | **Single-Antenna Multi-Band RTK-GNSS Module** | **Unicore `UM980`** (`20–50 Hz` GPS/Galileo/BDS/GLONASS L1/L2/L5 RTK) Breakout *(Alt: u-blox `ZED-F9P` `20–25 Hz` L1/L2 RTK)* | 1 | 6.5 | 0.8 | \$55 – \$65 | Centimeter-level (`≤ 2 cm`) local `ENU` anchor + `PPS` time pulse. Wired to `CM5` (`UART` + `PPS` GPIO) or `H743` FC (`EKF2_GPS_DELAY = 0`). |
-| **A9** | **Multi-Band Active RTK Helical Antenna** | **L1/L2/L5 Active Helical UAV GNSS Antenna** (`u.FL` / `SMA`, right-hand circular polarized, rigid TPU/CF tail mast at `p_body_gnss_flu = [-0.04, 0, +0.03] m` or rear standoff) | 1 | 5.5 | *(via A8)* | \$14 – \$20 | Helical pattern maintains carrier-phase lock during `20°–60°` high-bank turns far better than flat ceramic patch antennas. Measure `p_body_gnss` to `< 2 mm`. |
-| **A10** | **`WFB-ng` 5.8 GHz Raw Wi-Fi Air Radio + Antennas** | **`RTL8812EU` (`BL-M8812EU2`)** 5.8 GHz Monitor-Mode Module *(preferred lower heat vs. `RTL8812AU`)* + `2×` 5.8 GHz LHCP linear/omni u.FL antennas (`90°` polarization diversity) + coax/MIPI flex cables | 1 | 11.5 | 2.0 | \$10 – \$20 | Raw 802.11 packet injection (`svpcom/wfb-ng`, `k=8, n=12` short Reed-Solomon FEC, `< 5 ms` block completion) + RTCM3/MAVLink uplink. |
-| | **Subsystem A Total** | | | **81.5 g** | **9.6 W** | **\$347 – \$435** | |
+| **A1** | **Air Companion SoC Module** | **Radxa CM5** (`Rockchip RK3588S`, 8 GB LPDDR5, 64 GB eMMC) | 1 | 13.0 | 5.0 | \$85 – \$105 | Hardware H.265 `MPP` low-latency encoder (`0` B-frames, intra-refresh + `116 B` `PREFIX_SEI_NUT`), `ImuPropagatedPoseProvider` (`1 kHz` tail), Track M keyframe logger, and future VIO headroom. |
+| **A2** | **Lite CSI/USB Carrier + Heatsink** | **Radxa CM5 IO / Custom Stripped Carrier** (2× 4-lane MIPI CSI-2, SPI, 2× UART, USB 3.0) + low-profile CNC aluminum finned heatsink | 1 | 16.0 | 0.5 | \$35 – \$55 | Exposes primary MIPI CSI-2 (leaving 2nd CSI-2 port open for optional future stereo expansion), hardware `SPI` + `GPIO FSYNC`, `UART` (`PX4` + `UM980`), and `USB 3.0` (`WFB-ng` NIC). |
+| **A3** | **FPV & Mapping Color Global-Shutter Camera** | **onsemi `AR0234CS`** MIPI CSI-2 Module (`1920×1200`, `1080p90/120` & `720p120` color global-shutter, external `FSYNC` input) — e.g., Arducam / VEYE `AR0234` M12 bare module *(Alt: `OV9782` `720p120` color GS)* | 1 | 6.5 | 0.7 | \$55 – \$70 | Sole airborne camera: live `120 Hz` pilot video feed + `tag36h11` Pad Origin Ritual + Track M single-camera RTK-SfM/MVS arena mapping. Centered on nose at `p_body_cam_flu = [+0.11, 0.00, +0.035] m`, `+28°` uptilt. |
+| **A4** | **Equidistant Fisheye M12 Lens** | **Low-Distortion-Drift Metal M12 Fisheye Lens** (`130°–140°` HFOV, `f ≈ 1.8–2.1 mm`, `F2.0`, IR-cut filter, metal lock-ring + Loctite 222) | 1 | 3.0 | — | \$14 – \$20 | Calibrated with `Kalibr` `pinhole-equi` (`kb4`). Metal barrel + threadlocked focus ring prevents thermal/crash focus shift. |
+| **A5** | **Camera-Housing Rigid `1 kHz` SPI IMU** | **TDK InvenSense `ICM-42688-P` Custom/Breakout PCB** (`SPI` up to 24 MHz, `32 kHz` external `CLKIN` / `FSYNC`, dedicated ultra-low-noise `3.3 V` LDO `TPS7A2033`) | 1 | 2.5 | 0.1 | \$10 – \$15 | Rigidly M2-bolted directly to `A6` camera bracket. Feeds `1 kHz` unbiased gyro/accel tail into `ImuPropagatedPoseProvider` (strictly isolated from soft-mounted FC IMU biases). |
+| **A6** | **Rigid Single-Camera + IMU Nose Bracket** | **7075-T6 CNC Aluminum or SLS PA12-CF Monolithic Camera-IMU Mount** (`+28°` fixed pitch index pins, M2 brass inserts directly coupling `A3`/`A4` lens barrel and `A5` `ICM-42688-P` PCB) | 1 | 4.5 | — | \$12 – \$20 | Bolts rigidly to front carbon frame standoffs at `x = +0.11 m` (zero silicone gummies). Fits standard FPV camera cage spacing without an overhanging stereo bar. |
+| **A7** | **Single-Antenna Multi-Band RTK-GNSS Module** | **Unicore `UM980`** (`20–50 Hz` GPS/Galileo/BDS/GLONASS L1/L2/L5 RTK) Breakout *(Alt: u-blox `ZED-F9P` `20–25 Hz` L1/L2 RTK)* | 1 | 6.5 | 0.8 | \$55 – \$65 | Centimeter-level (`≤ 2 cm`) local `ENU` anchor + `PPS` time pulse. Wired to `CM5` (`UART` + `PPS` GPIO) or `H743` FC (`EKF2_GPS_DELAY = 0`). |
+| **A8** | **Multi-Band Active RTK Helical Antenna** | **L1/L2/L5 Active Helical UAV GNSS Antenna** (`u.FL` / `SMA`, right-hand circular polarized, rigid TPU/CF tail mast at `p_body_gnss_flu = [-0.04, 0.00, +0.03] m` or rear standoff) | 1 | 5.5 | *(via A7)* | \$14 – \$20 | Helical pattern maintains carrier-phase lock during `20°–60°` high-bank turns far better than flat ceramic patch antennas. Measure `p_body_gnss` to `< 2 mm`. |
+| **A9** | **`WFB-ng` 5.8 GHz Raw Wi-Fi Air Radio + Antennas** | **`RTL8812EU` (`BL-M8812EU2`)** 5.8 GHz Monitor-Mode Module *(preferred lower heat vs. `RTL8812AU`)* + `2×` 5.8 GHz LHCP linear/omni u.FL antennas (`90°` polarization diversity) + coax/MIPI flex cables | 1 | 11.5 | 2.0 | \$10 – \$20 | Raw 802.11 packet injection (`svpcom/wfb-ng`, `k=8, n=12` short Reed-Solomon FEC, `< 5 ms` block completion) + RTCM3/MAVLink uplink. |
+| | **Subsystem A Total** | | | **69.0 g** | **9.1 W** | **\$290 – \$390** | |
 
-### Optional Ultra-Light Variant — Tier B1 (`~40.5 g`, `~4.5 W`, Open-Sky Only)
-*Only use Tier B1 for open-field arenas with zero tree-canopy overhang (drifts `> 3 cm` within `0.30–0.46 s` under canopy multipath/dropout per `ar_fpv_tier_b1_b2_benchmark`):*
-- Replace `A1+A2` (`CM5`) with **Radxa Zero 3W (`RK3566`) or OpenIPC `SSC338Q` VTX board** (`~11 g`, `~2.2 W`).
-- Omit `A4` secondary stereo camera and shrink `A7` stereo bar to a single-camera CNC bracket (`saves ~21 g`).
-- Retain `A3` (`OV9782`/`AR0234`), `A6` (`ICM-42688-P` rigid SPI IMU), `A8+A9` (`UM980` RTK), and `A10` (`RTL8812EU`).
+### Optional Payload Variants & Future Add-Ons
+1. **Optional Future Expansion — Right-Eye Stereo VIO Add-On (`+12.5 g`, `+0.5 W`, `+\$57 – \$85` → `81.5 g` Full `Tier B2`):**
+   - *When needed:* Only if `OpenVINS` stereo VIO is later deployed onboard `CM5` to survive multi-second (`≥ 2 s`) zero-satellite GNSS blackouts under dense canopy or indoors (`ar_fpv_tier_b1_b2_benchmark`). Not used for pre-flight `.glb` arena mapping or static-mesh occlusion.
+   - *Parts to add:* `1×` secondary global-shutter MIPI CSI-2 camera (`OV9782`/`OV9282` or matched 2nd `AR0234CS`, `+5.5 g`, `\$35–\$55`, plugged into `A2`'s spare CSI-2 port and shared `FSYNC` line) + `1×` matched metal M12 fisheye lens (`+3.0 g`, `\$14–\$20`), and swap `A6` for a monolithic `7.5–11.0 cm` CNC/PA12-CF stereo camera-IMU bar (`+4.0 g` net, `+\$8–\$10`).
+2. **Optional Ultra-Light Open-Sky Variant — `Tier B1` (`~40.5 g`, `~4.5 W`):**
+   - For strictly open-sky fields where minimum weight overrides future onboard VIO headroom, replace `A1+A2` (`Radxa CM5` + carrier, `29.0 g`) with a **Radxa Zero 3W (`RK3566`) or OpenIPC `SSC338Q` board** (`~11 g`, `~2.2 W`), keeping the exact same single camera (`A3+A4`), rigid `ICM-42688-P` (`A5+A6`), `UM980` RTK (`A7+A8`), and `RTL8812EU` (`A9`).
 
 ---
 
@@ -57,10 +59,10 @@ Configured to match the validated `600 g` `fpv5_6s` (`10.28:1` TWR, `540°/s+` A
 
 | Line | Component | Recommended Part / Model | Qty | Mass (g) | Est. Cost | Selection & PX4 Configuration Notes |
 | :---: | :--- | :--- | :---: | :---: | :---: | :--- |
-| **B1** | **5" Carbon Fiber Frame** | **5" Deadcat or Wide-X Freestyle/Race Frame** (`220–225 mm` wheelbase, `5 mm` T700 arms, `2.5 mm` top/bottom plates — e.g., AOS 5 EVO, QAV-S 2 Joshua Bardwell SE, or ImpulseRC Apex 5 DC) | 1 | 120.0 | \$75 – \$95 | Open front standoff bay accommodates the `11 cm` stereo bar at `x = +0.11 m` while holding peripheral swept-propeller FOV `≤ 15%` (`8.3%–13.5%`). |
+| **B1** | **5" Carbon Fiber Frame** | **5" Deadcat or Wide-X Freestyle/Race Frame** (`220–225 mm` wheelbase, `5 mm` T700 arms, `2.5 mm` top/bottom plates — e.g., AOS 5 EVO, QAV-S 2 Joshua Bardwell SE, or ImpulseRC Apex 5 DC) | 1 | 120.0 | \$75 – \$95 | Standard front camera cage mounts `A6` single-camera + `ICM-42688-P` bracket cleanly at `x = +0.11 m` while holding peripheral swept-propeller FOV `≤ 15%` (`8.3%–13.5%`). |
 | **B2** | **Flight Controller (`PX4 v1.14.3`)** | **Holybro `Kakute H743`** *(or Holybro `Kakute H7 v2` / Matek `H743-SLIM V3`)* (`STM32H743` 480 MHz, dual IMU, 6+ UARTs, SD blackbox) | 1 | 8.5 | \$65 – \$80 | Runs `PX4 v1.14.3`. Boot params: `EKF2_GPS_DELAY=0`, `EKF2_EV_DELAY=0`, `EKF2_HGT_REF=1` (GNSS/EV), `EKF2_BARO_CTRL=0` (suppress propwash baro drift). Soft-mounted on silicone gummies. |
 | **B3** | **6S 4-in-1 Brushless ESC** | **Holybro `Tekko32 F4 65A` or Hobbywing `XRotor Micro 60A` 4-in-1 ESC** (`BLHeli_32` / `AM32`, `3–6S`, bidirectional `DShot600`, `1000 µF 35V` Panasonic FM low-ESR cap + TVS diode) | 1 | 16.5 | \$65 – \$80 | Mandatory `1000 µF 35V` low-ESR capacitor + TVS across `VBAT` prevents `6S` active-braking voltage spikes from resetting the `RK3588S` or corrupting MIPI CSI lanes. |
-| **B4** | **6S Brushless Motors** | **`2207` or `2306.5` `1850–1950 KV` 6S Motors** (e.g., T-Motor `F60 Pro V 2207.5 1950KV` or RCINPOWER `Wasp Major 22.6-6.5 1860KV`) | 4 | 132.0 *(33 g ea)* | \$92 – \$112 | Produces `~1.50–1.60 kgf` thrust per motor on `5.1"` props (`~6.17 kgf` total = `10.3:1` TWR at `600 g`). |
+| **B4** | **6S Brushless Motors** | **`2207` or `2306.5` `1850–1950 KV` 6S Motors** (e.g., T-Motor `F60 Pro V 2207.5 1950KV` or RCINPOWER `Wasp Major 22.6-6.5 1860KV`) | 4 | 132.0 *(33 g ea)* | \$92 – \$112 | Produces `~1.50–1.60 kgf` thrust per motor on `5.1"` props (`~6.17 kgf` total = `10.5:1` TWR at `585.5 g`). |
 | **B5** | **5.1" Tri-Blade Propellers** | **Gemfan `Hurricane 51433` or HQProp `J37 5.1×3.7×3`** Polycarbonate Props (2 CW + 2 CCW per set; buy 10+ spare sets) | 1 set | 15.0 | \$3 – \$4 *(per set)* | Crisp low-end throttle authority for hover/near-field gate threading with low blade-flutter vibration. |
 | **B6** | **2.4 GHz ExpressLRS Receiver** | **Radiomaster `RP3` Diversity or Happymodel `EP1 Dual` TCXO 2.4 GHz ELRS RX** (`CRSF` at `420000` baud, `500 Hz` packet rate) | 1 | 2.5 | \$15 – \$22 | Sub-`3 ms` deterministic RC control link matching `elrs_hid_controller` `540°/s` Actual-Rates profile. |
 | **B7** | **Dedicated Avionics Power BEC & Harness** | **Matek `BEC12S-PRO` or Pololu `D36V50F5` Synchronous Buck (`5.2 V / 4.5 A`)** + XT60H pigtail, twisted shielded SPI/UART Loom, M3 titanium/steel hardware & battery strap | 1 | 17.0 | \$18 – \$27 | Isolates `CM5` + `RTL8812EU` burst RF current (`~2.5 A` peaks during TX) from the Flight Controller's internal 5V rail. |
@@ -72,8 +74,8 @@ Configured to match the validated `600 g` `fpv5_6s` (`10.28:1` TWR, `540°/s+` A
 
 | Mission Profile | Recommended 6S Pack (`22.2 V` Nominal) | Pack Mass | Resulting AUW | Flight Envelope | Est. Cost |
 | :--- | :--- | :---: | :---: | :--- | :---: |
-| **C1. High-Rate Acro & Virtual Gate Racing** | **Tattu `R-Line Version 5.0` `1200 mAh` (or `1300 mAh`) `6S 150C`** XT60 | `~197 – 212 g` | **`~590 – 605 g`** | `3.5 – 4.5 min` aggressive `400°–540°/s` acro (`10.2:1` TWR) | \$32 – \$42 |
-| **C2. Pre-Flight Arena Mapping (`Parallel Track M`)** | **Tattu `R-Line` / GNB `1550 mAh – 1800 mAh` `6S 120C`** XT60 | `~255 – 285 g` | **`~648 – 678 g`** | **`6.0 – 8.0 min` (`360–480 s`)** tame `4.5–6.5 m/s` oblique scan (`≥ 20%` reserve) | \$42 – \$55 |
+| **C1. High-Rate Acro & Virtual Gate Racing** | **Tattu `R-Line Version 5.0` `1200 mAh` (or `1300 mAh`) `6S 150C`** XT60 | `~197 – 212 g` | **`~578 – 593 g`** | `3.5 – 4.5 min` aggressive `400°–540°/s` acro (`10.5:1` TWR) | \$32 – \$42 |
+| **C2. Pre-Flight Arena Mapping (`Parallel Track M`)** | **Tattu `R-Line` / GNB `1550 mAh – 1800 mAh` `6S 120C`** XT60 | `~255 – 285 g` | **`~636 – 666 g`** | **`6.0 – 8.0 min` (`360–480 s`)** tame `4.5–6.5 m/s` oblique scan (`≥ 20%` reserve) | \$42 – \$55 |
 
 ---
 
@@ -90,14 +92,15 @@ flowchart LR
         CM5 -->|"3.3V -> TPS7A2033 Ultra-Low-Noise LDO"| IMU["ICM-42688-P Camera IMU"]
     end
 
-    subgraph RigidBar["Rigid Monolithic 11 cm Nose Stereo Bar (Zero Gummies)"]
-        FSYNC["CM5 / Timer PWM FSYNC (120 Hz)"] -->|"Hardware Trigger"| CamL["AR0234CS Color GS (Left / Pilot Feed)"]
-        FSYNC -->|"Hardware Trigger"| CamR["OV9782 / AR0234 GS (Right VIO Eye)"]
+    subgraph RigidNose["Rigid Monolithic Nose Camera-IMU Mount (Zero Gummies)"]
+        FSYNC["CM5 / Timer PWM FSYNC (120 Hz)"] -->|"Hardware Trigger"| Cam["AR0234CS Color GS (Pilot + Mapping Feed)"]
         FSYNC -->|"FSYNC + 32 kHz CLKIN"| IMU
+        CamOpt["Optional Future 2nd GS Cam (Stereo VIO)"]
+        FSYNC -.->|"Spare FSYNC Tap"| CamOpt
     end
 
-    CamL -->|"4-Lane MIPI CSI-2 (720p120 / 1080p120)"| CM5
-    CamR -->|"2/4-Lane MIPI CSI-2 (120 Hz)"| CM5
+    Cam -->|"4-Lane MIPI CSI-2 Port 0 (720p120 / 1080p120)"| CM5
+    CamOpt -.->|"Spare MIPI CSI-2 Port 1"| CM5
     IMU -->|"24 MHz SPI + DRDY IRQ (1 kHz)"| CM5
 
     RTK["UM980 Multi-Band RTK + Helical Ant"] -->|"921600 Baud UART + 1PPS GPIO"| CM5
@@ -127,7 +130,7 @@ Because `ar_fpv` uses **Option B (In-Band Pose-Stamped Ground Compositing)** and
 
 ## 7. Pre-Purchase Verification Checklist (Before Ordering Hardware)
 
-1. **Sensor `FSYNC` Pin Accessibility:** Confirm the specific `AR0234CS` / `OV9782` MIPI breakout PCBs expose physical `FSYNC` / `XVS` pads (some low-cost webcam modules tie `FSYNC` to ground internally).
-2. **Lens Image Circle Coverage:** Match M12 fisheye lens image circle (`1/2.6"` for `AR0234`, `1/4"` for `OV9782`) so `130°–140°` HFOV fills `16:9` (`1280×720` / `1920×1080`) without hard mechanical vignetting rings.
-3. **Frame Standoff Clearance:** Verify front carbon standoffs on the chosen 5" frame sit at or behind the M12 lens entrance pupils (`x = +0.11 m` in `FLU`) so standoffs do not occlude the central `120°` horizontal field of view.
-4. **RF Band Separation:** Keep RC control on **2.4 GHz ExpressLRS** (`B6`) and video/SEI on **5.8 GHz `WFB-ng`** (`A10`/`D4`, DFS-free UNII-3 channels `149–165`) with coax routed away from `UM980` `1.17–1.57 GHz` GNSS L1/L2/L5 feedline to prevent LNA desense.
+1. **Sensor `FSYNC` Pin Accessibility:** Confirm the specific `AR0234CS` (or `OV9782`) MIPI breakout PCB exposes a physical `FSYNC` / `XVS` pad (some low-cost webcam modules tie `FSYNC` to ground internally).
+2. **Lens Image Circle Coverage:** Match the M12 fisheye lens image circle (`1/2.6"` for `AR0234`, `1/4"` for `OV9782`) so `130°–140°` HFOV fills `16:9` (`1280×720` / `1920×1080`) without hard mechanical vignetting rings.
+3. **Frame Standoff Clearance:** Verify front carbon standoffs on the chosen 5" frame sit at or behind the M12 lens entrance pupil (`x = +0.11 m` in `FLU`) so standoffs do not occlude the `130°–140°` horizontal field of view.
+4. **RF Band Separation:** Keep RC control on **2.4 GHz ExpressLRS** (`B6`) and video/SEI on **5.8 GHz `WFB-ng`** (`A9`/`D4`, DFS-free UNII-3 channels `149–165`) with coax routed away from `UM980` `1.17–1.57 GHz` GNSS L1/L2/L5 feedline to prevent LNA desense.
