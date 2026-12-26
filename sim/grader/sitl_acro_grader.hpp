@@ -27,6 +27,7 @@ struct SitlGradeSummary {
   double high_rate_acro_slip_rms_px = 0.0;  // Target: < 3.0 px RMS @ 400 deg/s
   double p95_pixel_slip_px = 0.0;
   double mean_tree_occlusion_iou = 0.0;     // Target: > 0.95 IoU
+  double p05_tree_occlusion_iou = 0.0;      // Target: >= 0.90 IoU
   double min_tree_occlusion_iou = 0.0;
 
   bool passes_milestone3_gates = false;

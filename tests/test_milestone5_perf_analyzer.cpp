@@ -149,6 +149,143 @@ AR_FPV_TEST(Phase2PerfAnalyzerIsolatesLagSelfOcclusionAndJitterThenVerifiesClean
   std::filesystem::remove_all(tmp);
 }
 
+AR_FPV_TEST(Round2PerfAnalyzerEvaluatesNearFieldCoastSnap3dAccuracyAndBoundaryShimmer) {
+  const auto tmp = std::filesystem::temp_directory_path() / "ar_fpv_perf_round2_test";
+  const auto gt_dir = tmp / "gt";
+  const auto ar_fail_dir = tmp / "ar_fail";
+  const auto ar_pass_dir = tmp / "ar_pass";
+  std::filesystem::create_directories(gt_dir);
+  std::filesystem::create_directories(ar_fail_dir);
+  std::filesystem::create_directories(ar_pass_dir);
+
+  const auto manifest_path = tmp / "manifest.json";
+  write_synthetic_manifest(manifest_path);
+
+  nlohmann::json gt_j, ar_fail_j, ar_pass_j;
+  gt_j["arena_manifest"] = manifest_path.string();
+  gt_j["frames"] = nlohmann::json::array();
+  ar_fail_j["frames"] = nlohmann::json::array();
+  ar_pass_j["frames"] = nlohmann::json::array();
+
+  // Create synthetic 1280x720 8-bit AR contrast masks for hover frames 0..15 to test boundary shimmer:
+  //   - ar_pass_dir: static clean gate bar (0.0% boundary shimmer)
+  //   - ar_fail_dir: A-B-A alternating top/bottom border row chatter (> 2.0% boundary shimmer!)
+  constexpr std::size_t kW = 1280;
+  constexpr std::size_t kH = 720;
+  std::vector<std::uint8_t> clean_mask(kW * kH, 0u);
+  for (std::size_t y = 300; y < 420; ++y) {
+    for (std::size_t x = 500; x < 780; ++x) {
+      clean_mask[y * kW + x] = 180u;
+    }
+  }
+
+  for (int f = 0; f < 96; ++f) {
+    const std::uint64_t t_us = 1000000ULL + static_cast<std::uint64_t>(f) * 8333ULL;
+    const double t_s = static_cast<double>(f) / 120.0;
+    // Frames 0..23: hover near x=12.5 m (3.5 m from Gate at x=16.0 m -> inside [1.5, 5.0] m near-field bin!)
+    // Frames 24..95: thread toward x=14.2 m with 300 deg/s high-rate roll
+    Eigen::Matrix3d R_east = Eigen::Matrix3d::Zero();
+    R_east(1, 0) = -1.0;
+    R_east(2, 1) = -1.0;
+    R_east(0, 2) = +1.0;
+    const bool hover_seg = (f < 24);
+    const double roll = hover_seg ? 0.0 : (0.45 * std::sin(2.0 * std::numbers::pi * 1.8 * (t_s - 0.2)));
+    const Sophus::SO3d R = Sophus::SO3d(R_east) * Sophus::SO3d::exp(Eigen::Vector3d(0.0, 0.0, roll));
+    const Eigen::Vector3d p_gt(hover_seg ? 12.5 : (12.5 + 2.2 * (t_s - 0.2)), 0.0, 2.2);
+    const Eigen::Quaterniond q_gt = R.unit_quaternion();
+
+    gt_j["frames"].push_back({
+        {"frame_idx", f},
+        {"true_render_t_us", t_us},
+        {"p_enu_cam_m", {p_gt.x(), p_gt.y(), p_gt.z()}},
+        {"q_enu_cam_xyzw", {q_gt.x(), q_gt.y(), q_gt.z(), q_gt.w()}},
+        {"omega_body_flu_norm_deg_s", hover_seg ? 5.0 : 310.0},
+        {"accel_body_norm_g", 1.05},
+        {"self_occlusion_ratio", 0.08},
+    });
+
+    std::string mask_name;
+    if (f < 16) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "ar_mask_%04d.bin", f);
+      mask_name = buf;
+      {
+        std::ofstream mpass(ar_pass_dir / mask_name, std::ios::binary);
+        mpass.write(reinterpret_cast<const char*>(clean_mask.data()),
+                    static_cast<std::streamsize>(clean_mask.size()));
+      }
+      auto chat_mask = clean_mask;
+      if (f % 2 == 1) {
+        for (std::size_t x = 500; x < 780; ++x) {
+          chat_mask[299 * kW + x] = 180u;
+          chat_mask[420 * kW + x] = 180u;
+        }
+      }
+      {
+        std::ofstream mfail(ar_fail_dir / mask_name, std::ios::binary);
+        mfail.write(reinterpret_cast<const char*>(chat_mask.data()),
+                    static_cast<std::streamsize>(chat_mask.size()));
+      }
+    }
+
+    const bool coasted = (f == 50 || f == 51);
+    // Fail run: +4.5 cm vertical Z drift + frozen coast translation snap on frame 51 -> 52!
+    Eigen::Vector3d p_fail = p_gt + Eigen::Vector3d(0.0, 0.0, 0.045);
+    if (coasted) {
+      p_fail += Eigen::Vector3d(-0.08, 0.04, 0.0);
+    }
+
+    nlohmann::json f_fail = {
+        {"frame_idx", f},
+        {"sei_t_exp_mid_us", t_us},
+        {"p_enu_cam_est_m", {p_fail.x(), p_fail.y(), p_fail.z()}},
+        {"q_enu_cam_est_xyzw", {q_gt.x(), q_gt.y(), q_gt.z(), q_gt.w()}},
+        {"pose_lookup_mode", static_cast<int>(ar_fpv::PoseLookupMode::kExactCubicSpline)},
+        {"coasted_sei", coasted},
+    };
+    nlohmann::json f_pass = {
+        {"frame_idx", f},
+        {"sei_t_exp_mid_us", t_us},
+        {"p_enu_cam_est_m", {p_gt.x() + 0.003, p_gt.y(), p_gt.z() - 0.002}},
+        {"q_enu_cam_est_xyzw", {q_gt.x(), q_gt.y(), q_gt.z(), q_gt.w()}},
+        {"pose_lookup_mode", static_cast<int>(ar_fpv::PoseLookupMode::kExactCubicSpline)},
+        {"coasted_sei", coasted},
+    };
+    if (!mask_name.empty()) {
+      f_fail["mask_bin"] = mask_name;
+      f_pass["mask_bin"] = mask_name;
+    }
+    ar_fail_j["frames"].push_back(f_fail);
+    ar_pass_j["frames"].push_back(f_pass);
+  }
+
+  std::ofstream(gt_dir / "hidden_gt_log.json") << gt_j.dump();
+  std::ofstream(ar_fail_dir / "ar_output_log.json") << ar_fail_j.dump();
+  std::ofstream(ar_pass_dir / "ar_output_log.json") << ar_pass_j.dump();
+
+  const auto fail_rep =
+      ar_fpv::FlightPerfAnalyzer::analyze_blackbox_dirs(gt_dir.string(), ar_fail_dir.string());
+  AR_EXPECT_TRUE(fail_rep.valid);
+  AR_EXPECT_TRUE(!fail_rep.passes_phase2_stability_gates);
+  AR_EXPECT_TRUE(fail_rep.near_field_gate_frames >= 80u);
+  AR_EXPECT_TRUE(fail_rep.pos_z_rmse_cm > 4.0);
+  AR_EXPECT_TRUE(fail_rep.coast_recovery_events == 1u);
+  AR_EXPECT_TRUE(fail_rep.coast_to_recovery_peak_snap_px > 5.0);
+  AR_EXPECT_TRUE(fail_rep.has_shimmer_eval && fail_rep.boundary_shimmer_pct > 1.0);
+
+  const auto pass_rep =
+      ar_fpv::FlightPerfAnalyzer::analyze_blackbox_dirs(gt_dir.string(), ar_pass_dir.string());
+  AR_EXPECT_TRUE(pass_rep.valid);
+  AR_EXPECT_TRUE(pass_rep.passes_phase2_stability_gates);
+  AR_EXPECT_TRUE(pass_rep.pos_3d_rmse_cm < 0.5);
+  AR_EXPECT_TRUE(pass_rep.pos_z_rmse_cm < 0.3);
+  AR_EXPECT_TRUE(pass_rep.near_field_slip_rms_px < 1.0);
+  AR_EXPECT_TRUE(pass_rep.coast_to_recovery_peak_snap_px < 0.5);
+  AR_EXPECT_TRUE(pass_rep.has_shimmer_eval && pass_rep.boundary_shimmer_pct < 0.01);
+
+  std::filesystem::remove_all(tmp);
+}
+
 int main() {
   return ar_fpv::testing::run_all();
 }

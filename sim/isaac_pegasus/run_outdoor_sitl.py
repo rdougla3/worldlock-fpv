@@ -83,8 +83,10 @@ def scripted_body_pose_enu_flu(t_s: float) -> Tuple[np.ndarray, np.ndarray]:
     if t_s <= 1.45:
         u = (t_s - 1.05) / 0.40
         s = smoothstep5(u)
+        h11 = (-3.0 * (u**5)) + (7.0 * (u**4)) - (4.0 * (u**3))
         p_entry = np.array([8.5, +0.28, 2.22], dtype=np.float64)
-        pos = (1.0 - s) * p_pad + s * p_entry
+        v_entry = np.array([20.5 / 1.50, 0.0, (2.0 * math.pi * 0.14) / 1.50], dtype=np.float64)
+        pos = (1.0 - s) * p_pad + s * p_entry + (0.40 * h11) * v_entry
         R = Rotation.from_euler("ZYX", [0.0, -0.28 * s, 0.0], degrees=False).as_matrix()
         return pos, R
 
@@ -114,7 +116,7 @@ def evaluate_kinematics_enu_flu(t_us: int) -> Dict[str, object]:
     from scipy.spatial.transform import Rotation
 
     t_s = t_us * 1e-6
-    eps = 1e-4
+    eps = 5e-4  # 2*eps = 1.0 ms matches 1 kHz MEMS anti-alias integration period!
     p0, R0 = scripted_body_pose_enu_flu(t_s)
     pp, Rp = scripted_body_pose_enu_flu(t_s + eps)
     pm, Rm = scripted_body_pose_enu_flu(t_s - eps)

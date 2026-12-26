@@ -80,4 +80,24 @@ if(TARGET ar_fpv_perf_analyzer_lib)
     ar_fpv_interfaces
   )
   add_test(NAME test_milestone5_perf_analyzer COMMAND test_milestone5_perf_analyzer)
+
+  if(AR_FPV_ENABLE_VULKAN AND FFMPEG_FOUND)
+    add_executable(test_milestone5_hardening_audit_gaps test_milestone5_hardening_audit_gaps.cpp)
+    target_compile_definitions(test_milestone5_hardening_audit_gaps PRIVATE
+      AR_FPV_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    target_link_libraries(test_milestone5_hardening_audit_gaps PRIVATE
+      ar_fpv_perf_analyzer_lib
+      ar_fpv_interfaces
+      ar_fpv_camera_models
+      ar_fpv_pose_buffer
+      ar_fpv_sei_codec
+      ar_fpv_compositor
+      ar_fpv_occlusion_static
+      ar_fpv_pad_calibrator
+      ar_fpv_sensor_injector
+      PkgConfig::FFMPEG
+    )
+    add_test(NAME test_milestone5_hardening_audit_gaps COMMAND test_milestone5_hardening_audit_gaps)
+  endif()
 endif()

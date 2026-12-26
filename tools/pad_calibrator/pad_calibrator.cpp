@@ -31,20 +31,30 @@ struct CornerCorrespondence {
 };
 
 // Refines T_cam_rdf_board directly against exact Kannala-Brandt (kb4) fisheye pixel projections
-// using damped Levenberg-Marquardt on se(3) left perturbations: T <- exp(xi) * T.
+// (plus optional stationary 1 kHz camera-SPI gravity-up prior R_cam_board * (0, -1, 0) == u_up_rdf,
+// eliminating planar foreshortening tilt scatter!) using damped Levenberg-Marquardt on se(3).
 Sophus::SE3d refine_fisheye_se3_pnp(
     const Sophus::SE3d& T_init,
     const KannalaBrandtIntrinsics& intr,
     std::span<const CornerCorrespondence> corrs,
-    double* out_rms_px) {
+    double* out_rms_px,
+    const Eigen::Vector3d* optional_gravity_up_cam_rdf = nullptr) {
   Sophus::SE3d T = T_init;
   double lambda = 1e-3;
+  const bool use_grav =
+      (optional_gravity_up_cam_rdf != nullptr) &&
+      (std::abs(optional_gravity_up_cam_rdf->norm() - 1.0) < 0.05);
+  constexpr double kGravWeightPxPerRad = 450.0;
 
-  auto eval_cost = [&](const Sophus::SE3d& pose, Eigen::VectorXd* residuals) -> double {
+  auto eval_cost = [&](const Sophus::SE3d& pose,
+                       Eigen::VectorXd* residuals,
+                       double* out_reproj_sq_only = nullptr) -> double {
+    const Eigen::Index n_reproj = static_cast<Eigen::Index>(corrs.size() * 2u);
+    const Eigen::Index n_tot = n_reproj + (use_grav ? 3 : 0);
     if (residuals) {
-      residuals->resize(static_cast<Eigen::Index>(corrs.size() * 2u));
+      residuals->resize(n_tot);
     }
-    double sq_sum = 0.0;
+    double reproj_sq = 0.0;
     for (std::size_t i = 0; i < corrs.size(); ++i) {
       const Eigen::Vector3d p_cam = pose * corrs[i].p_board_m;
       const auto uv_opt = project_rdf_to_pixel(intr, p_cam);
@@ -54,17 +64,34 @@ Sophus::SE3d refine_fisheye_se3_pnp(
         (*residuals)(static_cast<Eigen::Index>(2u * i + 0u)) = err.x();
         (*residuals)(static_cast<Eigen::Index>(2u * i + 1u)) = err.y();
       }
-      sq_sum += err.squaredNorm();
+      reproj_sq += err.squaredNorm();
     }
-    return sq_sum;
+    if (out_reproj_sq_only) {
+      *out_reproj_sq_only = reproj_sq;
+    }
+    double total_sq = reproj_sq;
+    if (use_grav) {
+      // Board +Y_board points vertically Down in True ENU (-Z_ENU), so -col(1) of R_cam_board
+      // must align with the stationary 1 kHz camera-SPI accelerometer specific-force unit vector!
+      const Eigen::Vector3d g_err =
+          kGravWeightPxPerRad * (-pose.rotationMatrix().col(1) - (*optional_gravity_up_cam_rdf));
+      if (residuals) {
+        (*residuals)(n_reproj + 0) = g_err.x();
+        (*residuals)(n_reproj + 1) = g_err.y();
+        (*residuals)(n_reproj + 2) = g_err.z();
+      }
+      total_sq += g_err.squaredNorm();
+    }
+    return total_sq;
   };
 
   Eigen::VectorXd r_curr;
-  double cost_curr = eval_cost(T, &r_curr);
+  double reproj_sq_curr = 0.0;
+  double cost_curr = eval_cost(T, &r_curr, &reproj_sq_curr);
 
   constexpr double kEps = 1e-6;
   for (int iter = 0; iter < 18; ++iter) {
-    Eigen::MatrixXd J(static_cast<Eigen::Index>(corrs.size() * 2u), 6);
+    Eigen::MatrixXd J(r_curr.size(), 6);
     for (int d = 0; d < 6; ++d) {
       Eigen::Matrix<double, 6, 1> dx_plus = Eigen::Matrix<double, 6, 1>::Zero();
       dx_plus(d) = kEps;
@@ -91,11 +118,13 @@ Sophus::SE3d refine_fisheye_se3_pnp(
 
     const Sophus::SE3d T_cand = Sophus::SE3d::exp(step) * T;
     Eigen::VectorXd r_cand;
-    const double cost_cand = eval_cost(T_cand, &r_cand);
+    double reproj_sq_cand = 0.0;
+    const double cost_cand = eval_cost(T_cand, &r_cand, &reproj_sq_cand);
     if (cost_cand < cost_curr) {
       T = T_cand;
       r_curr = std::move(r_cand);
       cost_curr = cost_cand;
+      reproj_sq_curr = reproj_sq_cand;
       lambda = std::max(1e-7, lambda * 0.35);
     } else {
       lambda = std::min(1e3, lambda * 4.0);
@@ -105,7 +134,7 @@ Sophus::SE3d refine_fisheye_se3_pnp(
   if (out_rms_px) {
     *out_rms_px = corrs.empty()
                       ? 0.0
-                      : std::sqrt(cost_curr / static_cast<double>(corrs.size()));
+                      : std::sqrt(reproj_sq_curr / static_cast<double>(corrs.size()));
   }
   return T;
 }
@@ -196,7 +225,8 @@ FisheyeBoardPnpResult PadCalibrator::detect_and_solve_fisheye_pnp(
     std::uint32_t height,
     std::uint32_t stride,
     const KannalaBrandtIntrinsics& intr,
-    const AprilTagBoardLayout& board) {
+    const AprilTagBoardLayout& board,
+    const Eigen::Vector3d* optional_gravity_up_cam_rdf) {
   FisheyeBoardPnpResult out{};
 #if !defined(AR_FPV_HAS_APRILTAG)
   (void)gray_luma;
@@ -205,6 +235,7 @@ FisheyeBoardPnpResult PadCalibrator::detect_and_solve_fisheye_pnp(
   (void)stride;
   (void)intr;
   (void)board;
+  (void)optional_gravity_up_cam_rdf;
   return out;
 #else
   if (width == 0 || height == 0 || stride < width ||
@@ -349,7 +380,7 @@ FisheyeBoardPnpResult PadCalibrator::detect_and_solve_fisheye_pnp(
 
   double rms_px = 0.0;
   const Sophus::SE3d T_cam_board_refined =
-      refine_fisheye_se3_pnp(T_cam_board_init, intr, corrs, &rms_px);
+      refine_fisheye_se3_pnp(T_cam_board_init, intr, corrs, &rms_px, optional_gravity_up_cam_rdf);
   if (rms_px > 5.0 || T_cam_board_refined.translation().z() <= 0.1) {
     return out;
   }
@@ -400,12 +431,43 @@ PreArmPadCalibrationResult PadCalibrator::execute_pre_arm_pad_ritual(
     const Eigen::Vector3d& p_body_cam_flu_m,
     const Eigen::Vector3d& p_body_gnss_flu_m,
     bool ekf_reports_antenna_position) {
-  PreArmPadCalibrationResult res{};
+  // Extract stationary 1 kHz camera-SPI gravity unit vector (+Z_ENU in cam RDF) when available
+  Eigen::Vector3d grav_acc = Eigen::Vector3d::Zero();
+  std::size_t grav_cnt = 0;
+  for (const auto& s : stationary_cam_imu_samples) {
+    const double an = s.accel_mps2.norm();
+    if (an > 8.5 && an < 11.2) {
+      grav_acc += s.accel_mps2;
+      ++grav_cnt;
+    }
+  }
+  Eigen::Vector3d grav_up_rdf = Eigen::Vector3d::Zero();
+  const Eigen::Vector3d* grav_ptr = nullptr;
+  if (grav_cnt >= 20u && grav_acc.norm() > 1e-3) {
+    grav_up_rdf = grav_acc.normalized();
+    grav_ptr = &grav_up_rdf;
+  }
 
-  // 1. Visual AprilTag multi-tag fisheye solvePnP -> exact T_enu_cam_pad
   const FisheyeBoardPnpResult pnp =
-      detect_and_solve_fisheye_pnp(pad_gray_luma, width, height, stride, intr, board);
-  if (!pnp.valid) {
+      detect_and_solve_fisheye_pnp(pad_gray_luma, width, height, stride, intr, board, grav_ptr);
+  const int min_tags = (board.tags.size() >= 3u) ? 2 : 1;
+  return execute_pre_arm_pad_ritual_from_pnp(
+      pnp, 1, stationary_cam_imu_samples, raw_pad_ekf_T_ned_frd, p_body_cam_flu_m,
+      p_body_gnss_flu_m, ekf_reports_antenna_position, min_tags);
+}
+
+PreArmPadCalibrationResult PadCalibrator::execute_pre_arm_pad_ritual_from_pnp(
+    const FisheyeBoardPnpResult& pnp,
+    int frames_used,
+    std::span<const CameraImuSample> stationary_cam_imu_samples,
+    const Sophus::SE3d& raw_pad_ekf_T_ned_frd,
+    const Eigen::Vector3d& p_body_cam_flu_m,
+    const Eigen::Vector3d& p_body_gnss_flu_m,
+    bool ekf_reports_antenna_position,
+    int min_required_tags) {
+  PreArmPadCalibrationResult res{};
+  if (!pnp.valid || pnp.detected_tag_count < std::max(1, min_required_tags) ||
+      pnp.reprojection_rms_px > 1.85) {
     return res;
   }
 
@@ -424,14 +486,40 @@ PreArmPadCalibrationResult PadCalibrator::execute_pre_arm_pad_ritual(
     p_ekf_body_enu -= R_ekf_enu_flu * p_body_gnss_flu_m;
   }
 
-  // 4. Separate horizontal datum yaw offset Delta_psi from camera uptilt pitch perturbation!
-  //    In body FLU, +X_cam (RDF Right) points along -Y_FLU = (0, -1, 0), invariant to camera pitch uptilt!
-  const Eigen::Vector3d x_cam_in_true_enu = pnp.T_enu_cam_rdf.rotationMatrix().col(0);
-  const Eigen::Vector3d x_cam_in_ekf_enu = R_ekf_enu_flu * Eigen::Vector3d(0.0, -1.0, 0.0);
+  // 4. Roll- & Slope-Invariant Closed-Form True-ENU Yaw Datum Solver (+Z_cam _|_ +Y_FLU):
+  //    Unlike +X_cam (which tilts out of -Y_FLU whenever the TPU camera mount has small roll
+  //    tolerance phi_cam != 0 around its +28..35 deg uptilted optical axis, leaking ~1 deg into
+  //    azimuth!), the optical axis +Z_cam = R_flu_rdf.col(2) is 100% invariant to camera mount
+  //    roll phi_cam AND camera uptilt theta_up, lying strictly in the airframe's sagittal X-Z
+  //    plane (+Z_cam . +Y_FLU == 0) on ANY sloped grass launch pad!
+  const Eigen::Vector3d z_cam_true_enu = pnp.T_enu_cam_rdf.rotationMatrix().col(2);
+  const Eigen::Vector3d y_flu_ekf_enu = R_ekf_enu_flu.col(1);
+  const Eigen::Vector3d x_flu_ekf_enu = R_ekf_enu_flu.col(0);
 
-  const double az_true = std::atan2(x_cam_in_true_enu.y(), x_cam_in_true_enu.x());
-  const double az_ekf = std::atan2(x_cam_in_ekf_enu.y(), x_cam_in_ekf_enu.x());
-  double delta_yaw_rad = az_true - az_ekf;
+  const double A_orth =
+      z_cam_true_enu.x() * y_flu_ekf_enu.x() + z_cam_true_enu.y() * y_flu_ekf_enu.y();
+  const double B_orth =
+      z_cam_true_enu.y() * y_flu_ekf_enu.x() - z_cam_true_enu.x() * y_flu_ekf_enu.y();
+  const double C_orth = -z_cam_true_enu.z() * y_flu_ekf_enu.z();
+  const double R_hyp = std::hypot(A_orth, B_orth);
+
+  double delta_yaw_rad = 0.0;
+  if (R_hyp > 1e-6 && std::abs(C_orth) <= R_hyp * 1.000001) {
+    const double beta = std::atan2(B_orth, A_orth);
+    const double gamma = std::acos(std::clamp(C_orth / R_hyp, -1.0, 1.0));
+    const double cand1 = beta + gamma;
+    const double cand2 = beta - gamma;
+    const Eigen::Vector3d f1 =
+        Eigen::AngleAxisd(cand1, Eigen::Vector3d::UnitZ()).toRotationMatrix() * x_flu_ekf_enu;
+    const Eigen::Vector3d f2 =
+        Eigen::AngleAxisd(cand2, Eigen::Vector3d::UnitZ()).toRotationMatrix() * x_flu_ekf_enu;
+    delta_yaw_rad = (z_cam_true_enu.dot(f1) >= z_cam_true_enu.dot(f2)) ? cand1 : cand2;
+  } else {
+    const Eigen::Vector3d x_cam_in_true_enu = pnp.T_enu_cam_rdf.rotationMatrix().col(0);
+    const Eigen::Vector3d x_cam_in_ekf_enu = R_ekf_enu_flu * Eigen::Vector3d(0.0, -1.0, 0.0);
+    delta_yaw_rad = std::atan2(x_cam_in_true_enu.y(), x_cam_in_true_enu.x()) -
+                    std::atan2(x_cam_in_ekf_enu.y(), x_cam_in_ekf_enu.x());
+  }
   while (delta_yaw_rad > std::numbers::pi) {
     delta_yaw_rad -= 2.0 * std::numbers::pi;
   }
@@ -463,7 +551,7 @@ PreArmPadCalibrationResult PadCalibrator::execute_pre_arm_pad_ritual(
       p_true_body_pad_enu - R_z_datum * p_ekf_body_enu;
 
   res.valid = true;
-  res.frames_used = 1;
+  res.frames_used = std::max(1, frames_used);
   res.tags_detected = pnp.detected_tag_count;
   res.pnp_reprojection_rms_px = pnp.reprojection_rms_px;
   res.T_enu_cam_pad = pnp.T_enu_cam_rdf;

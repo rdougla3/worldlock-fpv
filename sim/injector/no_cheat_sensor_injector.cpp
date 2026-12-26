@@ -282,32 +282,180 @@ std::int64_t NoCheatSensorInjector::estimate_camera_imu_clock_offset_us(
     return 0;
   }
 
+  // Preintegrate 1 kHz SPI gyro onto a cumulative SO(3) curve so camera finite-difference chord
+  // rates ||log(R_{k-1}^T R_k)|| / dt_cam are matched against exact SO(3) IMU chord rotations over
+  // [t_mid - dt_cam/2, t_mid + dt_cam/2] rather than single-instant point samples!
+  std::vector<std::pair<std::int64_t, Sophus::SO3d>> q_imu;
+  q_imu.reserve(imu_samples.size());
+  Sophus::SO3d R_acc{};
+  q_imu.push_back({static_cast<std::int64_t>(imu_samples.front().t_us), R_acc});
+  for (std::size_t i = 1; i < imu_samples.size(); ++i) {
+    const auto& s0 = imu_samples[i - 1];
+    const auto& s1 = imu_samples[i];
+    if (s1.t_us <= s0.t_us) {
+      continue;
+    }
+    const double dt_s = static_cast<double>(s1.t_us - s0.t_us) * 1e-6;
+    if (dt_s <= 0.050) {
+      const Eigen::Vector3d w_mid =
+          0.5 * ((s0.gyro_rad_s - estimated_gyro_bias_rdf) +
+                 (s1.gyro_rad_s - estimated_gyro_bias_rdf));
+      R_acc = R_acc * Sophus::SO3d::exp(w_mid * dt_s);
+    }
+    q_imu.push_back({static_cast<std::int64_t>(s1.t_us), R_acc});
+  }
+
+  auto interp_R_imu = [&](std::int64_t tq, Sophus::SO3d& out_R) -> bool {
+    if (q_imu.size() < 2u || tq < q_imu.front().first || tq > q_imu.back().first) {
+      return false;
+    }
+    auto it = std::lower_bound(
+        q_imu.begin(), q_imu.end(), tq,
+        [](const auto& e, std::int64_t t) { return e.first < t; });
+    if (it == q_imu.begin()) {
+      out_R = it->second;
+      return true;
+    }
+    if (it == q_imu.end()) {
+      return false;
+    }
+    const auto& a = *(it - 1);
+    const auto& b = *it;
+    const double u =
+        (b.first > a.first)
+            ? (static_cast<double>(tq - a.first) / static_cast<double>(b.first - a.first))
+            : 0.0;
+    out_R = a.second * Sophus::SO3d::exp(u * (a.second.inverse() * b.second).log());
+    return true;
+  };
+
+  // Estimate nominal camera inter-frame half-period and isolate active rotational excitation
+  // intervals so prolonged pre-flight stationary hover waits (carrying positive Rayleigh PnP
+  // quantization bias ||noise||/dt > 0 while true gyro == 0) never corrupt ZNCC phase!
+  std::vector<double> dts_us;
+  std::vector<double> mags;
+  mags.reserve(cam_rate_samples.size());
+  for (std::size_t k = 0; k < cam_rate_samples.size(); ++k) {
+    mags.push_back(cam_rate_samples[k].omega_norm_rad_s);
+    if (k > 0 && cam_rate_samples[k].t_cam_reported_us > cam_rate_samples[k - 1].t_cam_reported_us) {
+      const double d = static_cast<double>(
+          cam_rate_samples[k].t_cam_reported_us - cam_rate_samples[k - 1].t_cam_reported_us);
+      if (d >= 2000.0 && d <= 40000.0) {
+        dts_us.push_back(d);
+      }
+    }
+  }
+  double half_dt_us = 4166.5;
+  if (!dts_us.empty()) {
+    std::nth_element(dts_us.begin(), dts_us.begin() + static_cast<std::ptrdiff_t>(dts_us.size() / 2u), dts_us.end());
+    half_dt_us = 0.5 * dts_us[dts_us.size() / 2u];
+  }
+
+  std::sort(mags.begin(), mags.end());
+  const double p25_floor = mags[mags.size() / 4u];
+  const double p95_peak = mags[std::min(mags.size() - 1u, (mags.size() * 95u) / 100u)];
+  // Rayleigh corner-noise bias floor subtraction + active-window selection (>= 16 excited samples)
+  const bool has_long_quiet_wait = (p95_peak > 2.4 * std::max(0.15, p25_floor)) && (cam_rate_samples.size() >= 48u);
+  const double noise_bias = has_long_quiet_wait ? p25_floor : 0.0;
+  const double min_active_rate = p25_floor + 0.22 * std::max(0.25, p95_peak - p25_floor);
+
+  std::vector<VisualAngularRateSample> active_samples;
+  if (has_long_quiet_wait) {
+    // Include +/-2 neighbor transition samples around every excited interval to preserve sharp onsets!
+    std::vector<bool> keep(cam_rate_samples.size(), false);
+    for (std::size_t k = 0; k < cam_rate_samples.size(); ++k) {
+      if (cam_rate_samples[k].omega_norm_rad_s >= min_active_rate) {
+        const std::size_t j0 = (k >= 2u) ? (k - 2u) : 0u;
+        const std::size_t j1 = std::min(cam_rate_samples.size() - 1u, k + 2u);
+        for (std::size_t j = j0; j <= j1; ++j) {
+          keep[j] = true;
+        }
+      }
+    }
+    for (std::size_t k = 0; k < cam_rate_samples.size(); ++k) {
+      if (keep[k]) {
+        // Rayleigh bias correction in quadrature: E[||w + n||^2] ~= ||w||^2 + E[||n||^2]
+        const double w_raw = cam_rate_samples[k].omega_norm_rad_s;
+        const double w_debiased =
+            (w_raw > noise_bias) ? std::sqrt(w_raw * w_raw - 0.85 * noise_bias * noise_bias) : 0.0;
+        active_samples.push_back({cam_rate_samples[k].t_cam_reported_us, w_debiased});
+      }
+    }
+  }
+  const std::span<const VisualAngularRateSample> eval_samples =
+      (active_samples.size() >= 16u)
+          ? std::span<const VisualAngularRateSample>(active_samples)
+          : cam_rate_samples;
+
+  // Enforce common IMU support across the entire [search_min_us, search_max_us] sweep so boundary
+  // candidates never drop high-rate endpoints!
+  const std::int64_t imu_min = q_imu.front().first;
+  const std::int64_t imu_max = q_imu.back().first;
+  const std::int64_t h_us = static_cast<std::int64_t>(std::llround(half_dt_us));
+  std::vector<VisualAngularRateSample> common_samples;
+  common_samples.reserve(eval_samples.size());
+  for (const auto& cs : eval_samples) {
+    const std::int64_t tc = static_cast<std::int64_t>(cs.t_cam_reported_us);
+    if ((tc - h_us - search_max_us) >= imu_min && (tc + h_us - search_min_us) <= imu_max) {
+      common_samples.push_back(cs);
+    }
+  }
+  const std::span<const VisualAngularRateSample> used_samples =
+      (common_samples.size() >= 12u)
+          ? std::span<const VisualAngularRateSample>(common_samples)
+          : eval_samples;
+
   std::int64_t best_offset_us = 0;
-  double best_zncc = -2.0;
+  double best_score = -2.0;
+  std::size_t best_idx = 0;
+  std::vector<std::pair<std::int64_t, double>> curve;
 
   std::vector<double> vis_vals;
   std::vector<double> imu_vals;
-  vis_vals.reserve(cam_rate_samples.size());
-  imu_vals.reserve(cam_rate_samples.size());
+  vis_vals.reserve(used_samples.size());
+  imu_vals.reserve(used_samples.size());
+  const double chord_dt_s = std::max(1e-4, static_cast<double>(2 * h_us) * 1e-6);
 
   for (std::int64_t cand_off = search_min_us; cand_off <= search_max_us;
        cand_off += search_step_us) {
     vis_vals.clear();
     imu_vals.clear();
-    for (const auto& cs : cam_rate_samples) {
-      const std::int64_t t_true_cand =
-          static_cast<std::int64_t>(cs.t_cam_reported_us) - cand_off;
-      bool valid = false;
-      const double w_imu =
-          interp_imu_omega_norm(imu_samples, t_true_cand, estimated_gyro_bias_rdf, &valid);
-      if (!valid) {
-        continue;
+    for (const auto& cs : used_samples) {
+      const std::int64_t t_mid = static_cast<std::int64_t>(cs.t_cam_reported_us) - cand_off;
+      Sophus::SO3d R0, R1;
+      if (h_us >= 500 && interp_R_imu(t_mid - h_us, R0) && interp_R_imu(t_mid + h_us, R1)) {
+        const double w_chord = (R0.inverse() * R1).log().norm() / chord_dt_s;
+        vis_vals.push_back(cs.omega_norm_rad_s);
+        imu_vals.push_back(w_chord);
+      } else {
+        bool valid = false;
+        const double w_imu =
+            interp_imu_omega_norm(imu_samples, t_mid, estimated_gyro_bias_rdf, &valid);
+        if (valid) {
+          vis_vals.push_back(cs.omega_norm_rad_s);
+          imu_vals.push_back(w_imu);
+        }
       }
-      vis_vals.push_back(cs.omega_norm_rad_s);
-      imu_vals.push_back(w_imu);
     }
-    if (vis_vals.size() < std::max<std::size_t>(4u, cam_rate_samples.size() / 2u)) {
+    if (vis_vals.size() < std::max<std::size_t>(4u, used_samples.size() / 2u)) {
       continue;
+    }
+
+    // Zero-phase symmetric 5-tap binomial filter [1, 4, 6, 4, 1]/16 cancels anti-correlated
+    // (-n_k, +n_k) finite-difference corner-noise dipoles across BOTH series with zero phase shift!
+    if (has_long_quiet_wait && vis_vals.size() >= 12u) {
+      auto smooth5 = [](const std::vector<double>& src, std::vector<double>& dst) {
+        dst = src;
+        for (std::size_t k = 2; k + 2 < src.size(); ++k) {
+          dst[k] = (src[k - 2] + 4.0 * src[k - 1] + 6.0 * src[k] +
+                    4.0 * src[k + 1] + src[k + 2]) * 0.0625;
+        }
+      };
+      std::vector<double> sv, si;
+      smooth5(vis_vals, sv);
+      smooth5(imu_vals, si);
+      vis_vals.swap(sv);
+      imu_vals.swap(si);
     }
 
     double mean_v = 0.0;
@@ -332,13 +480,182 @@ std::int64_t NoCheatSensorInjector::estimate_camera_imu_clock_offset_us(
     const double denom = std::sqrt(den_v * den_i);
     if (denom > 1e-9) {
       const double zncc = num / denom;
-      if (zncc > best_zncc) {
-        best_zncc = zncc;
+      if (zncc > best_score) {
+        best_score = zncc;
         best_offset_us = cand_off;
+        best_idx = curve.size();
       }
+      curve.push_back({cand_off, zncc});
+    }
+  }
+
+  if (best_idx > 0u && best_idx + 1u < curve.size()) {
+    const double ym = curve[best_idx - 1u].second;
+    const double y0 = curve[best_idx].second;
+    const double yp = curve[best_idx + 1u].second;
+    const double den = ym - 2.0 * y0 + yp;
+    if (den < -1e-12) {
+      const double frac = std::clamp(0.5 * (ym - yp) / (-den), -0.5, 0.5);
+      best_offset_us = static_cast<std::int64_t>(
+          std::lround(static_cast<double>(curve[best_idx].first) +
+                      static_cast<double>(search_step_us) * frac));
     }
   }
   return best_offset_us;
+}
+
+std::optional<std::int64_t> NoCheatSensorInjector::estimate_preintegrated_so3_clock_offset_us(
+    std::span<const CameraImuSample> imu_samples,
+    std::span<const StampedVisualOrientationSample> cam_orient_samples,
+    const Eigen::Vector3d& estimated_gyro_bias_rdf,
+    std::int64_t search_min_us,
+    std::int64_t search_max_us,
+    std::int64_t search_step_us) {
+  if (imu_samples.size() < 20u || cam_orient_samples.size() < 16u || search_step_us <= 0) {
+    return std::nullopt;
+  }
+
+  std::vector<std::pair<std::int64_t, Sophus::SO3d>> q_imu;
+  q_imu.reserve(imu_samples.size());
+  Sophus::SO3d R_acc{};
+  q_imu.push_back({static_cast<std::int64_t>(imu_samples.front().t_us), R_acc});
+  for (std::size_t i = 1; i < imu_samples.size(); ++i) {
+    const auto& s0 = imu_samples[i - 1];
+    const auto& s1 = imu_samples[i];
+    if (s1.t_us <= s0.t_us) continue;
+    const double dt_s = static_cast<double>(s1.t_us - s0.t_us) * 1e-6;
+    if (dt_s <= 0.050) {
+      const Eigen::Vector3d w_mid =
+          0.5 * ((s0.gyro_rad_s - estimated_gyro_bias_rdf) +
+                 (s1.gyro_rad_s - estimated_gyro_bias_rdf));
+      R_acc = R_acc * Sophus::SO3d::exp(w_mid * dt_s);
+    }
+    q_imu.push_back({static_cast<std::int64_t>(s1.t_us), R_acc});
+  }
+
+  auto interp_R_imu = [&](std::int64_t tq, Sophus::SO3d& out_R) -> bool {
+    if (q_imu.size() < 2u || tq < q_imu.front().first || tq > q_imu.back().first) {
+      return false;
+    }
+    auto it = std::lower_bound(
+        q_imu.begin(), q_imu.end(), tq,
+        [](const auto& e, std::int64_t t) { return e.first < t; });
+    if (it == q_imu.begin()) {
+      out_R = it->second;
+      return true;
+    }
+    if (it == q_imu.end()) return false;
+    const auto& a = *(it - 1);
+    const auto& b = *it;
+    const double u =
+        (b.first > a.first)
+            ? (static_cast<double>(tq - a.first) / static_cast<double>(b.first - a.first))
+            : 0.0;
+    out_R = a.second * Sophus::SO3d::exp(u * (a.second.inverse() * b.second).log());
+    return true;
+  };
+
+  // Keep poses with common IMU support and isolate active maneuver window (so 500+ stationary
+  // pad/hover frames before liftoff do not dilute the Huber cost curvature!).
+  const std::int64_t imu_min = q_imu.front().first;
+  const std::int64_t imu_max = q_imu.back().first;
+  std::vector<StampedVisualOrientationSample> common;
+  common.reserve(cam_orient_samples.size());
+  for (const auto& sp : cam_orient_samples) {
+    const std::int64_t tr = static_cast<std::int64_t>(sp.t_cam_reported_us);
+    if ((tr - search_max_us) >= imu_min && (tr - search_min_us) <= imu_max) {
+      common.push_back(sp);
+    }
+  }
+  if (common.size() < 16u) {
+    return std::nullopt;
+  }
+
+  std::vector<bool> excited(common.size(), false);
+  for (std::size_t k = 1; k < common.size(); ++k) {
+    const double dt_s =
+        static_cast<double>(common[k].t_cam_reported_us - common[k - 1].t_cam_reported_us) * 1e-6;
+    if (dt_s > 0.002 && dt_s < 0.050) {
+      const double ang =
+          (common[k - 1].R_cam_rdf_target * common[k].R_cam_rdf_target.inverse()).log().norm();
+      if (ang / dt_s >= 0.75) {
+        const std::size_t j0 = (k >= 3u) ? (k - 3u) : 0u;
+        const std::size_t j1 = std::min(common.size() - 1u, k + 3u);
+        for (std::size_t j = j0; j <= j1; ++j) excited[j] = true;
+      }
+    }
+  }
+  std::vector<StampedVisualOrientationSample> usable;
+  for (std::size_t k = 0; k < common.size(); ++k) {
+    if (excited[k]) usable.push_back(common[k]);
+  }
+  if (usable.size() < 16u) {
+    usable = std::move(common);
+  }
+
+  const std::size_t n_p = usable.size();
+  std::vector<Sophus::SO3d> qs(n_p);
+  std::vector<Eigen::Vector3d> vecs(n_p);
+  std::vector<double> ax_buf(n_p);
+  std::vector<std::pair<std::int64_t, double>> cost_curve;
+  double best_cost = 1e18;
+  std::int64_t best_d = 0;
+  std::size_t best_idx = 0;
+  constexpr double kHuberDeltaRad = 0.0030;
+
+  for (std::int64_t d = search_min_us; d <= search_max_us; d += search_step_us) {
+    bool ok = true;
+    for (std::size_t k = 0; k < n_p; ++k) {
+      Sophus::SO3d R_i;
+      if (!interp_R_imu(static_cast<std::int64_t>(usable[k].t_cam_reported_us) - d, R_i)) {
+        ok = false;
+        break;
+      }
+      qs[k] = R_i * usable[k].R_cam_rdf_target;
+    }
+    if (!ok) continue;
+    const Sophus::SO3d Q_ref_inv = qs[n_p / 2u].inverse();
+    for (std::size_t k = 0; k < n_p; ++k) {
+      vecs[k] = (Q_ref_inv * qs[k]).log();
+    }
+    Eigen::Vector3d med = Eigen::Vector3d::Zero();
+    for (int a = 0; a < 3; ++a) {
+      for (std::size_t k = 0; k < n_p; ++k) ax_buf[k] = vecs[k][a];
+      std::nth_element(
+          ax_buf.begin(), ax_buf.begin() + static_cast<std::ptrdiff_t>(n_p / 2u), ax_buf.end());
+      med[a] = ax_buf[n_p / 2u];
+    }
+    double c_sum = 0.0;
+    for (std::size_t k = 0; k < n_p; ++k) {
+      const double r = (vecs[k] - med).norm();
+      c_sum += (r <= kHuberDeltaRad)
+                   ? (0.5 * r * r)
+                   : (kHuberDeltaRad * (r - 0.5 * kHuberDeltaRad));
+    }
+    const double mean_c = c_sum / static_cast<double>(n_p);
+    if (mean_c < best_cost) {
+      best_cost = mean_c;
+      best_d = d;
+      best_idx = cost_curve.size();
+    }
+    cost_curve.push_back({d, mean_c});
+  }
+  if (cost_curve.size() < 5u) {
+    return std::nullopt;
+  }
+  if (best_idx > 0u && best_idx + 1u < cost_curve.size()) {
+    const double ym = cost_curve[best_idx - 1u].second;
+    const double y0 = cost_curve[best_idx].second;
+    const double yp = cost_curve[best_idx + 1u].second;
+    const double den = ym - 2.0 * y0 + yp;
+    if (den > 1e-12) {
+      const double frac = std::clamp(0.5 * (ym - yp) / den, -0.5, 0.5);
+      best_d = static_cast<std::int64_t>(
+          std::lround(static_cast<double>(cost_curve[best_idx].first) +
+                      static_cast<double>(search_step_us) * frac));
+    }
+  }
+  return best_d;
 }
 
 }  // namespace ar_fpv

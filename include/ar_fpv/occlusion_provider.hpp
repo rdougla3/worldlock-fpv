@@ -17,7 +17,7 @@ namespace ar_fpv {
 // all rays up to 145+ deg HFOV (160 deg DFOV) fall strictly inside their quadrant's frustum.
 struct PyramidMultiviewConfig {
   static constexpr std::uint32_t kFaceCount = 4;
-  std::uint32_t face_resolution = 1024;
+  std::uint32_t face_resolution = 1280;
   float tilt_tan = 0.70f;
   float face_fov_deg = 92.0f;
   float z_near_m = 0.15f;

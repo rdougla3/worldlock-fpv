@@ -82,6 +82,11 @@ struct VisualAngularRateSample {
   double omega_norm_rad_s = 0.0;
 };
 
+struct StampedVisualOrientationSample {
+  std::uint64_t t_cam_reported_us = 0;
+  Sophus::SO3d R_cam_rdf_target{};  // Undifferentiated 3D target/board pose in cam RDF
+};
+
 class NoCheatSensorInjector {
  public:
   explicit NoCheatSensorInjector(const NoCheatInjectorConfig& cfg = NoCheatInjectorConfig{});
@@ -129,6 +134,17 @@ class NoCheatSensorInjector {
   [[nodiscard]] static std::int64_t estimate_camera_imu_clock_offset_us(
       std::span<const CameraImuSample> imu_samples,
       std::span<const VisualAngularRateSample> cam_rate_samples,
+      const Eigen::Vector3d& estimated_gyro_bias_rdf = Eigen::Vector3d::Zero(),
+      std::int64_t search_min_us = -20000,
+      std::int64_t search_max_us = +20000,
+      std::int64_t search_step_us = 50);
+
+  // Undifferentiated 3D SO(3) Preintegrated-Gyro vs. Visual-Pose Huber Clock-Offset Estimator:
+  // Eliminates 1/dt (120x @ 120 Hz) finite-difference corner-noise amplification by aligning
+  // Q_k(d) = R_imu(t_0, t_k - d) * R_cam_rdf_target(t_k) == const across arbitrary wait durations!
+  [[nodiscard]] static std::optional<std::int64_t> estimate_preintegrated_so3_clock_offset_us(
+      std::span<const CameraImuSample> imu_samples,
+      std::span<const StampedVisualOrientationSample> cam_orient_samples,
       const Eigen::Vector3d& estimated_gyro_bias_rdf = Eigen::Vector3d::Zero(),
       std::int64_t search_min_us = -20000,
       std::int64_t search_max_us = +20000,

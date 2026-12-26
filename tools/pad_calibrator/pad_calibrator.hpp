@@ -86,14 +86,17 @@ class PadCalibrator {
       const Sophus::SE3d& T_cam_rdf_board) noexcept;
 
   // Detects tag36h11 markers in an 8-bit grayscale/NV12-luma fisheye frame and solves exact multi-tag
-  // Kannala-Brandt (kb4) SE(3) PnP via Schweighofer-Pinz initialization + damped Gauss-Newton.
+  // Kannala-Brandt (kb4) SE(3) PnP via Schweighofer-Pinz initialization + damped Gauss-Newton
+  // (with optional 1 kHz stationary accelerometer gravity-up prior in cam RDF to eliminate planar
+  // foreshortening pitch/roll scatter!).
   [[nodiscard]] static FisheyeBoardPnpResult detect_and_solve_fisheye_pnp(
       std::span<const std::uint8_t> gray_luma,
       std::uint32_t width,
       std::uint32_t height,
       std::uint32_t stride,
       const KannalaBrandtIntrinsics& intr,
-      const AprilTagBoardLayout& board = AprilTagBoardLayout::default_2x2_tag36h11());
+      const AprilTagBoardLayout& board = AprilTagBoardLayout::default_2x2_tag36h11(),
+      const Eigen::Vector3d* optional_gravity_up_cam_rdf = nullptr);
 
   // Estimates isolated stationary camera-SPI IMU turn-on gyro bias with outlier motion rejection.
   [[nodiscard]] static std::optional<Eigen::Vector3d> estimate_stationary_camera_gyro_bias_rdf(
@@ -115,6 +118,16 @@ class PadCalibrator {
       const Eigen::Vector3d& p_body_cam_flu_m,
       const Eigen::Vector3d& p_body_gnss_flu_m,
       bool ekf_reports_antenna_position = true);
+
+  [[nodiscard]] static PreArmPadCalibrationResult execute_pre_arm_pad_ritual_from_pnp(
+      const FisheyeBoardPnpResult& pnp,
+      int frames_used,
+      std::span<const CameraImuSample> stationary_cam_imu_samples,
+      const Sophus::SE3d& raw_pad_ekf_T_ned_frd,
+      const Eigen::Vector3d& p_body_cam_flu_m,
+      const Eigen::Vector3d& p_body_gnss_flu_m,
+      bool ekf_reports_antenna_position = true,
+      int min_required_tags = 1);
 
   // Applies the locked Pre-Arm Pad Calibration + GNSS lever-arm compensation to a live PX4 NED/FRD
   // fused state, outputting a canonical ENU/FLU/RDF StampedPoseState ready for ImuPropagatedPoseProvider.

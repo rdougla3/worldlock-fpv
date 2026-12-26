@@ -420,12 +420,96 @@ def build_adaptive_arena_geometry_enu() -> Tuple[np.ndarray, np.ndarray, Dict[st
     return all_verts, all_tris, stats
 
 
-def export_binary_glb_enu(output_glb: Path, vertices_enu: np.ndarray, triangles: np.ndarray) -> Dict[str, object]:
+def append_calibration_board_occlusion_enu(
+    vertices_enu: np.ndarray, triangles: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Appends the surveyed physical AprilTag Calibration Board (BackingPlate + TagFace + SurveyPins)
+    placed in `populate_isaac_usd_stage` to the static `.glb` occlusion mesh so virtual gates
+    behind the physical calibration board at x = 1.60 m are accurately occluded during pad/low-hover
+    views without duplicating prims or Z-fighting the textured TagFace in `/World/Arena/StaticTerrainAndTrees`.
+    """
+    bspec = calibration_board_spec()
+    bx, by, bz = [float(v) for v in bspec["board_center_enu_m"]]
+    bw = float(bspec["board_width_m"])
+    bh = float(bspec["board_height_m"])
+
+    verts_list = [np.asarray(vertices_enu, dtype=np.float32)]
+    tris_list = [np.asarray(triangles, dtype=np.uint32)]
+    v_off = int(verts_list[0].shape[0])
+
+    # 1. BackingPlate + TagFace bounding box: x in [bx, bx + 0.035], y in [by - (bw+0.06)/2, by + (bw+0.06)/2],
+    #    z in [bz - (bh+0.06)/2, bz + (bh+0.06)/2] (plus crisp TagFace front quad at x = bx).
+    hy = 0.5 * (bw + 0.06)
+    hz = 0.5 * (bh + 0.06)
+    x0, x1 = bx, bx + 0.035
+    box_v = np.array(
+        [
+            [x0, by - hy, bz - hz],
+            [x0, by + hy, bz - hz],
+            [x0, by + hy, bz + hz],
+            [x0, by - hy, bz + hz],
+            [x1, by - hy, bz - hz],
+            [x1, by + hy, bz - hz],
+            [x1, by + hy, bz + hz],
+            [x1, by - hy, bz + hz],
+        ],
+        dtype=np.float32,
+    )
+    box_t = np.array(
+        [
+            [0, 2, 1], [0, 3, 2],  # West front face (-X)
+            [4, 5, 6], [4, 6, 7],  # East back face (+X)
+            [0, 1, 5], [0, 5, 4],  # Bottom (-Z)
+            [3, 7, 6], [3, 6, 2],  # Top (+Z)
+            [0, 4, 7], [0, 7, 3],  # South (-Y)
+            [1, 2, 6], [1, 6, 5],  # North (+Y)
+        ],
+        dtype=np.uint32,
+    )
+    verts_list.append(box_v)
+    tris_list.append(box_t + v_off)
+    v_off += int(box_v.shape[0])
+
+    # 2. SurveyPinLeft & SurveyPinRight vertical posts (radius = 0.025 m, z in [0.0, 1.10] m)
+    n_pin = 16
+    ang = np.linspace(0.0, 2.0 * math.pi, n_pin, endpoint=False)
+    ca, sa = np.cos(ang), np.sin(ang)
+    r_pin = 0.025
+    for pin_xyz in (bspec["pin_left_enu_m"], bspec["pin_right_enu_m"]):
+        px, py = float(pin_xyz[0]), float(pin_xyz[1])
+        ring_b = np.stack([px + r_pin * ca, py + r_pin * sa, np.zeros_like(ca)], axis=-1)
+        ring_t = np.stack([px + r_pin * ca, py + r_pin * sa, np.full_like(ca, 1.10)], axis=-1)
+        top_c = np.array([[px, py, 1.10]], dtype=np.float64)
+        pv = np.concatenate([ring_b, ring_t, top_c], axis=0).astype(np.float32)
+        pt = []
+        top_idx = 2 * n_pin
+        for k in range(n_pin):
+            kn = (k + 1) % n_pin
+            pt.append([k, kn, n_pin + kn])
+            pt.append([k, n_pin + kn, n_pin + k])
+            pt.append([n_pin + k, n_pin + kn, top_idx])
+        pt_arr = np.asarray(pt, dtype=np.uint32)
+        verts_list.append(pv)
+        tris_list.append(pt_arr + v_off)
+        v_off += int(pv.shape[0])
+
+    return np.concatenate(verts_list, axis=0), np.concatenate(tris_list, axis=0)
+
+
+def export_binary_glb_enu(
+    output_glb: Path,
+    vertices_enu: np.ndarray,
+    triangles: np.ndarray,
+    include_calibration_board: bool = True,
+) -> Dict[str, object]:
     """
     Writes a standards-compliant binary glTF 2.0 (.glb) file with zero external dependencies.
     Stores `asset.extras.coordinate_frame = "ENU_meters"` so `StaticMeshOcclusionProvider` ingests
     canonical local ENU coordinates directly without axis ambiguity.
     """
+    if include_calibration_board:
+        vertices_enu, triangles = append_calibration_board_occlusion_enu(vertices_enu, triangles)
     v_f32 = np.ascontiguousarray(vertices_enu, dtype="<f4")
     idx_u32 = np.ascontiguousarray(triangles.reshape(-1), dtype="<u4")
 
@@ -659,7 +743,9 @@ def configure_fpv_fisheye_camera(camera_obj, intr: Dict[str, object], enable_dep
     camera_obj.initialize()
     camera_obj.set_resolution((w, h), maintain_square_pixels=True)
     camera_obj.set_clipping_range(0.08, 160.0)
-    camera_obj.set_frequency(120)
+    # Prevent Isaac Sim 6.0.1 `camera.py:642` (`self._elapsed_time >= 1.0/120.0`) from skipping
+    # ~21% of 120 Hz rgba + distance_to_camera frames due to IEEE-754 1-ULP subtraction jitter!
+    camera_obj._frequency = -1
     camera_obj.set_opencv_fisheye_properties(
         cx=float(intr["cx"]),
         cy=float(intr["cy"]),

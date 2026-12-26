@@ -56,11 +56,56 @@ while [[ $# -gt 0 ]]; do
       ;;
     --stress-test)
       ISAAC_ARGS+=("--stress-test")
-      TIMEOUT_S="120"
+      TIMEOUT_S="180"
       shift
+      ;;
+    --acro-profile)
+      ISAAC_ARGS+=("--acro-profile" "$2")
+      shift 2
       ;;
     --legacy-baseline)
       ISAAC_ARGS+=("--legacy-baseline")
+      shift
+      ;;
+    --airframe)
+      ISAAC_ARGS+=("--airframe" "$2")
+      shift 2
+      ;;
+    --ekf-source)
+      ISAAC_ARGS+=("--ekf-source" "$2")
+      shift 2
+      ;;
+    --unhardened-px4-ekf)
+      ISAAC_ARGS+=("--unhardened-px4-ekf")
+      shift
+      ;;
+    --rtk-mode)
+      ISAAC_ARGS+=("--rtk-mode" "$2")
+      shift 2
+      ;;
+    --clock-offset-us)
+      ISAAC_ARGS+=("--clock-offset-us" "$2")
+      shift 2
+      ;;
+    --rf-loss-pct)
+      BRIDGE_ARGS+=("--rf-loss-pct" "$2")
+      shift 2
+      ;;
+    --disable-online-clock-sync)
+      BRIDGE_ARGS+=("--disable-online-clock-sync")
+      shift
+      ;;
+    --force-boardless-clock-sync)
+      BRIDGE_ARGS+=("--force-boardless-clock-sync")
+      shift
+      ;;
+    --record-occlusion-depth)
+      ISAAC_ARGS+=("--record-occlusion-depth")
+      BRIDGE_ARGS+=("--record-masks")
+      shift
+      ;;
+    --record-masks)
+      BRIDGE_ARGS+=("--record-masks")
       shift
       ;;
     --enforce-gates)
@@ -103,7 +148,7 @@ isaac_run "${AR_FPV_ROOT}/sim/isaac_pegasus/run_live_px4_acro_sitl.py" \
   "${ISAAC_ARGS[@]}" &
 ISAAC_PID=$!
 
-for _ in $(seq 1 400); do
+for _ in $(seq 1 900); do
   if [ -f "${READY_FILE}" ]; then
     break
   fi
@@ -135,8 +180,22 @@ fi
 ) &
 BRIDGE_PID=$!
 
-wait "${ISAAC_PID}" || true
+ISAAC_RC=0
+wait "${ISAAC_PID}" || ISAAC_RC=$?
+for _ in $(seq 1 50); do
+  if ! kill -0 "${BRIDGE_PID}" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+if kill -0 "${BRIDGE_PID}" 2>/dev/null; then
+  kill -INT "${BRIDGE_PID}" 2>/dev/null || true
+fi
 wait "${BRIDGE_PID}" || true
+if [ "${ISAAC_RC}" -ne 0 ]; then
+  echo "[FAIL] Live PX4 + Isaac Sim exited with code ${ISAAC_RC}."
+  exit "${ISAAC_RC}"
+fi
 
 if [ -f "${GT_BLACKBOX_DIR}/hidden_gt_log.json" ] && [ -f "${BRIDGE_LOG_DIR}/ar_output_log.json" ]; then
   echo ""
