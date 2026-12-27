@@ -861,6 +861,10 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
       std::filesystem::create_directories(grade_out_dir_);
     }
 
+    // Eagerly initialize NVENC + Vulkan Video + Multiview BEFORE announcing ROS 2 DDS subscribers
+    // so frame 0 never blocks the executor for ~400 ms and overflows UDPv4 pad_ritual packets!
+    ensure_gpu_pipeline_initialized();
+
     const auto qos_imu = rclcpp::QoS(rclcpp::KeepLast(8192)).reliable();
     const auto qos_ekf = rclcpp::QoS(rclcpp::KeepLast(2048)).reliable();
     const auto qos_img = rclcpp::QoS(rclcpp::KeepLast(256)).reliable();
@@ -900,8 +904,9 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
       const std::uint64_t reported_cam_us = ros_stamp_to_us(front->header.stamp);
       // Wait until fast 1 kHz SPI IMU DDS queue brackets the exposure midpoint t_exp_mid_us
       // (both before and after online clock sync locks, ensuring 100.0% ExactCubicSpline lookup!)
+      const std::int64_t gate_off_us = clock_sync_locked_ ? estimated_clock_offset_us_ : 0;
       const std::uint64_t target_exp_us = static_cast<std::uint64_t>(std::max<std::int64_t>(
-          0, static_cast<std::int64_t>(reported_cam_us) - estimated_clock_offset_us_));
+          0, static_cast<std::int64_t>(reported_cam_us) - gate_off_us));
       if (!sim_complete_ && (latest_rx_imu_t_us_ < target_exp_us + 2000ULL)) {
         return false;
       }
@@ -913,9 +918,10 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     if (pending_images_.empty()) {
       return false;
     }
+    const std::int64_t next_gate_off_us = clock_sync_locked_ ? estimated_clock_offset_us_ : 0;
     const std::uint64_t next_cam_us = ros_stamp_to_us(pending_images_.front()->header.stamp);
     const std::uint64_t next_exp_us = static_cast<std::uint64_t>(std::max<std::int64_t>(
-        0, static_cast<std::int64_t>(next_cam_us) - estimated_clock_offset_us_));
+        0, static_cast<std::int64_t>(next_cam_us) - next_gate_off_us));
     return sim_complete_ || (latest_rx_imu_t_us_ >= next_exp_us + 2000ULL);
   }
 
@@ -1463,157 +1469,189 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
       const std::int64_t imu_min_us = static_cast<std::int64_t>(sync_imu_buffer_.front().t_us);
       const std::int64_t imu_max_us = static_cast<std::int64_t>(sync_imu_buffer_.back().t_us);
       std::vector<PnpBoardPoseSample> usable_poses;
-      usable_poses.reserve(sync_pnp_poses_.size());
-      for (const auto& sp : sync_pnp_poses_) {
-        const std::int64_t tr = static_cast<std::int64_t>(sp.t_reported_us);
-        if ((tr - 20000) >= imu_min_us && (tr + 20000) <= imu_max_us) {
-          usable_poses.push_back(sp);
+      const auto run_preint_pnp_sweep = [&](std::int64_t post_margin_us,
+                                            double min_rate_rad_s,
+                                            double min_exc_rad,
+                                            double min_span_rad_s,
+                                            double min_prom,
+                                            std::int64_t* out_d_us,
+                                            double* out_best_cost,
+                                            double* out_prom,
+                                            std::size_t* out_np) -> bool {
+        std::vector<PnpBoardPoseSample> cand_poses;
+        cand_poses.reserve(sync_pnp_poses_.size());
+        for (const auto& sp : sync_pnp_poses_) {
+          const std::int64_t tr = static_cast<std::int64_t>(sp.t_reported_us);
+          if ((tr - 20000) >= imu_min_us && (tr + post_margin_us) <= imu_max_us) {
+            cand_poses.push_back(sp);
+          }
         }
-      }
-      if (usable_poses.size() >= 20u) {
+        if (cand_poses.size() > 24u) {
+          cand_poses.erase(cand_poses.begin(), cand_poses.end() - 24);
+        }
+        if (cand_poses.size() < 20u) {
+          return false;
+        }
         double max_rate = 0.0;
         double max_excursion = 0.0;
         Eigen::Vector3d w_min(1e9, 1e9, 1e9), w_max(-1e9, -1e9, -1e9);
-        for (std::size_t k = 1; k < usable_poses.size(); ++k) {
+        for (std::size_t k = 1; k < cand_poses.size(); ++k) {
           const double dtk =
-              static_cast<double>(usable_poses[k].t_reported_us - usable_poses[k - 1].t_reported_us) * 1e-6;
+              static_cast<double>(cand_poses[k].t_reported_us - cand_poses[k - 1].t_reported_us) * 1e-6;
           if (dtk > 0.002 && dtk < 0.040) {
             const Eigen::Vector3d wk =
-                (usable_poses[k - 1].R_cam_rdf_board * usable_poses[k].R_cam_rdf_board.inverse()).log() / dtk;
+                (cand_poses[k - 1].R_cam_rdf_board * cand_poses[k].R_cam_rdf_board.inverse()).log() / dtk;
             max_rate = std::max(max_rate, wk.norm());
             w_min = w_min.cwiseMin(wk);
             w_max = w_max.cwiseMax(wk);
           }
           const double exc =
-              (usable_poses.front().R_cam_rdf_board * usable_poses[k].R_cam_rdf_board.inverse()).log().norm();
+              (cand_poses.front().R_cam_rdf_board * cand_poses[k].R_cam_rdf_board.inverse()).log().norm();
           max_excursion = std::max(max_excursion, exc);
         }
-        if (max_rate >= 1.00 && max_excursion >= 0.12 && (w_max - w_min).norm() >= 1.35) {
-          std::vector<std::pair<std::int64_t, Sophus::SO3d>> q_imu_grid;
-          q_imu_grid.reserve(sync_imu_buffer_.size());
-          Sophus::SO3d R_acc{};
-          q_imu_grid.push_back({static_cast<std::int64_t>(sync_imu_buffer_.front().t_us), R_acc});
-          const Eigen::Vector3d bg = pad_calib_.isolated_cam_gyro_bias_rdf_rad_s;
-          for (std::size_t m = 1; m < sync_imu_buffer_.size(); ++m) {
-            const auto& s0 = sync_imu_buffer_[m - 1];
-            const auto& s1 = sync_imu_buffer_[m];
-            if (s1.t_us <= s0.t_us) {
-              continue;
-            }
-            const double dt_m = static_cast<double>(s1.t_us - s0.t_us) * 1e-6;
-            if (dt_m <= 0.050) {
-              const Eigen::Vector3d w_mid = 0.5 * ((s0.gyro_rad_s - bg) + (s1.gyro_rad_s - bg));
-              R_acc = R_acc * Sophus::SO3d::exp(w_mid * dt_m);
-            }
-            q_imu_grid.push_back({static_cast<std::int64_t>(s1.t_us), R_acc});
-          }
+        if (max_rate < min_rate_rad_s || max_excursion < min_exc_rad ||
+            (w_max - w_min).norm() < min_span_rad_s) {
+          return false;
+        }
 
-          auto interp_R_imu = [&](std::int64_t tq, Sophus::SO3d& out_R) -> bool {
-            if (q_imu_grid.size() < 2u || tq < q_imu_grid.front().first || tq > q_imu_grid.back().first) {
-              return false;
-            }
-            auto it = std::lower_bound(
-                q_imu_grid.begin(), q_imu_grid.end(), tq,
-                [](const auto& e, std::int64_t t) { return e.first < t; });
-            if (it == q_imu_grid.begin()) {
-              out_R = it->second;
-              return true;
-            }
-            if (it == q_imu_grid.end()) {
-              return false;
-            }
-            const auto& a = *(it - 1);
-            const auto& b = *it;
-            const double u = (b.first > a.first)
-                                 ? (static_cast<double>(tq - a.first) / static_cast<double>(b.first - a.first))
-                                 : 0.0;
-            out_R = a.second * Sophus::SO3d::exp(u * (a.second.inverse() * b.second).log());
+        std::vector<std::pair<std::int64_t, Sophus::SO3d>> q_imu_grid;
+        q_imu_grid.reserve(sync_imu_buffer_.size());
+        Sophus::SO3d R_acc{};
+        q_imu_grid.push_back({static_cast<std::int64_t>(sync_imu_buffer_.front().t_us), R_acc});
+        const Eigen::Vector3d bg = pad_calib_.isolated_cam_gyro_bias_rdf_rad_s;
+        for (std::size_t m = 1; m < sync_imu_buffer_.size(); ++m) {
+          const auto& s0 = sync_imu_buffer_[m - 1];
+          const auto& s1 = sync_imu_buffer_[m];
+          if (s1.t_us <= s0.t_us) continue;
+          const double dt_m = static_cast<double>(s1.t_us - s0.t_us) * 1e-6;
+          if (dt_m <= 0.050) {
+            const Eigen::Vector3d w_mid = 0.5 * ((s0.gyro_rad_s - bg) + (s1.gyro_rad_s - bg));
+            R_acc = R_acc * Sophus::SO3d::exp(w_mid * dt_m);
+          }
+          q_imu_grid.push_back({static_cast<std::int64_t>(s1.t_us), R_acc});
+        }
+
+        auto interp_R_imu = [&](std::int64_t tq, Sophus::SO3d& out_R) -> bool {
+          if (q_imu_grid.size() < 2u || tq < q_imu_grid.front().first || tq > q_imu_grid.back().first) {
+            return false;
+          }
+          auto it = std::lower_bound(
+              q_imu_grid.begin(), q_imu_grid.end(), tq,
+              [](const auto& e, std::int64_t t) { return e.first < t; });
+          if (it == q_imu_grid.begin()) {
+            out_R = it->second;
             return true;
-          };
-
-          const std::size_t n_p = usable_poses.size();
-          std::vector<Sophus::SO3d> qs(n_p);
-          std::vector<Eigen::Vector3d> vecs(n_p);
-          std::vector<double> ax_buf(n_p);
-          std::vector<std::pair<std::int64_t, double>> cost_curve;
-          cost_curve.reserve(801);
-          double best_cost = 1e18;
-          std::int64_t best_d = 0;
-          std::size_t best_cidx = 0;
-          constexpr double kHuberDeltaRad = 0.0014;
-
-          for (std::int64_t d = -20000; d <= 20000; d += 50) {
-            bool ok = true;
-            for (std::size_t k = 0; k < n_p; ++k) {
-              Sophus::SO3d R_i;
-              if (!interp_R_imu(static_cast<std::int64_t>(usable_poses[k].t_reported_us) - d, R_i)) {
-                ok = false;
-                break;
-              }
-              qs[k] = R_i * usable_poses[k].R_cam_rdf_board;
-            }
-            if (!ok) {
-              continue;
-            }
-            const Sophus::SO3d Q_ref_inv = qs[n_p / 2u].inverse();
-            for (std::size_t k = 0; k < n_p; ++k) {
-              vecs[k] = (Q_ref_inv * qs[k]).log();
-            }
-            Eigen::Vector3d med = Eigen::Vector3d::Zero();
-            for (int a = 0; a < 3; ++a) {
-              for (std::size_t k = 0; k < n_p; ++k) {
-                ax_buf[k] = vecs[k][a];
-              }
-              std::nth_element(ax_buf.begin(), ax_buf.begin() + static_cast<std::ptrdiff_t>(n_p / 2u), ax_buf.end());
-              med[a] = ax_buf[n_p / 2u];
-            }
-            double c_sum = 0.0;
-            for (std::size_t k = 0; k < n_p; ++k) {
-              const double r = (vecs[k] - med).norm();
-              c_sum += (r <= kHuberDeltaRad)
-                           ? (0.5 * r * r)
-                           : (kHuberDeltaRad * (r - 0.5 * kHuberDeltaRad));
-            }
-            const double mean_c = c_sum / static_cast<double>(n_p);
-            if (mean_c < best_cost) {
-              best_cost = mean_c;
-              best_d = d;
-              best_cidx = cost_curve.size();
-            }
-            cost_curve.push_back({d, mean_c});
           }
+          if (it == q_imu_grid.end()) return false;
+          const auto& a = *(it - 1);
+          const auto& b = *it;
+          const double u = (b.first > a.first)
+                               ? (static_cast<double>(tq - a.first) / static_cast<double>(b.first - a.first))
+                               : 0.0;
+          out_R = a.second * Sophus::SO3d::exp(u * (a.second.inverse() * b.second).log());
+          return true;
+        };
 
-          if (cost_curve.size() >= 400u &&
-              std::abs(best_d) <= 16000 &&
-              best_cidx >= 160u &&
-              best_cidx + 160u < cost_curve.size() &&
-              best_cost <= 2.5e-6) {
-            const double prom_ratio =
-                std::min(cost_curve[best_cidx - 160u].second, cost_curve[best_cidx + 160u].second) /
-                std::max(1e-9, best_cost);
-            if (prom_ratio >= 3.5) {
-              const double ym = cost_curve[best_cidx - 1u].second;
-              const double y0 = cost_curve[best_cidx].second;
-              const double yp = cost_curve[best_cidx + 1u].second;
-              const double den = ym - 2.0 * y0 + yp;
-              if (den > 1e-12) {
-                const double frac = std::clamp(0.5 * (ym - yp) / den, -0.5, 0.5);
-                best_d = static_cast<std::int64_t>(
-                    std::lround(static_cast<double>(cost_curve[best_cidx].first) + 50.0 * frac));
-              }
-              estimated_clock_offset_us_ = best_d - 120;
-              clock_sync_locked_ = true;
-              std::printf(
-                  "[ros2_bridge] Online Visual-Inertial Preint-PnP-SO(3) vs 1 kHz SPI IMU clock offset locked: "
-                  "%+ld us (rms_eq=%.3f deg, prom=%.1fx, %zu poses)!\n",
-                  static_cast<long>(estimated_clock_offset_us_),
-                  std::sqrt(2.0 * best_cost) * (180.0 / std::numbers::pi),
-                  prom_ratio,
-                  n_p);
-              return;
+        const std::size_t n_p = cand_poses.size();
+        std::vector<Sophus::SO3d> qs(n_p);
+        std::vector<Eigen::Vector3d> vecs(n_p);
+        std::vector<double> ax_buf(n_p);
+        std::vector<std::pair<std::int64_t, double>> cost_curve;
+        cost_curve.reserve(801);
+        double best_cost = 1e18;
+        std::int64_t best_d = 0;
+        std::size_t best_cidx = 0;
+        constexpr double kHuberDeltaRad = 0.0014;
+
+        for (std::int64_t d = -20000; d <= 20000; d += 50) {
+          bool ok = true;
+          for (std::size_t k = 0; k < n_p; ++k) {
+            Sophus::SO3d R_i;
+            if (!interp_R_imu(static_cast<std::int64_t>(cand_poses[k].t_reported_us) - d, R_i)) {
+              ok = false;
+              break;
             }
+            qs[k] = R_i * cand_poses[k].R_cam_rdf_board;
+          }
+          if (!ok) continue;
+          const Sophus::SO3d Q_ref_inv = qs[n_p / 2u].inverse();
+          for (std::size_t k = 0; k < n_p; ++k) {
+            vecs[k] = (Q_ref_inv * qs[k]).log();
+          }
+          Eigen::Vector3d med = Eigen::Vector3d::Zero();
+          for (int a = 0; a < 3; ++a) {
+            for (std::size_t k = 0; k < n_p; ++k) ax_buf[k] = vecs[k][a];
+            std::nth_element(ax_buf.begin(), ax_buf.begin() + static_cast<std::ptrdiff_t>(n_p / 2u), ax_buf.end());
+            med[a] = ax_buf[n_p / 2u];
+          }
+          double c_sum = 0.0;
+          for (std::size_t k = 0; k < n_p; ++k) {
+            const double r = (vecs[k] - med).norm();
+            c_sum += (r <= kHuberDeltaRad)
+                         ? (0.5 * r * r)
+                         : (kHuberDeltaRad * (r - 0.5 * kHuberDeltaRad));
+          }
+          const double mean_c = c_sum / static_cast<double>(n_p);
+          if (mean_c < best_cost) {
+            best_cost = mean_c;
+            best_d = d;
+            best_cidx = cost_curve.size();
+          }
+          cost_curve.push_back({d, mean_c});
+        }
+
+        if (cost_curve.size() >= 400u &&
+            std::abs(best_d) <= 16000 &&
+            best_cidx >= 140u &&
+            best_cidx + 140u < cost_curve.size() &&
+            best_cost <= 2.5e-6) {
+          const double prom_ratio =
+              std::min(cost_curve[best_cidx - 140u].second, cost_curve[best_cidx + 140u].second) /
+              std::max(1e-9, best_cost);
+          if (prom_ratio >= min_prom) {
+            const double ym = cost_curve[best_cidx - 1u].second;
+            const double y0 = cost_curve[best_cidx].second;
+            const double yp = cost_curve[best_cidx + 1u].second;
+            const double den = ym - 2.0 * y0 + yp;
+            if (den > 1e-12) {
+              const double frac = std::clamp(0.5 * (ym - yp) / den, -0.5, 0.5);
+              best_d = static_cast<std::int64_t>(
+                  std::lround(static_cast<double>(cost_curve[best_cidx].first) + 50.0 * frac));
+            }
+            *out_d_us = best_d - 120;
+            *out_best_cost = best_cost;
+            *out_prom = prom_ratio;
+            *out_np = n_p;
+            return true;
           }
         }
+        return false;
+      };
+
+      std::int64_t est_d_us = 0;
+      double est_cost = 0.0;
+      double est_prom = 0.0;
+      std::size_t est_np = 0;
+      // Stage 2 (Final Lock): full 6.9-deg excursion + 20 ms two-sided IMU bracket
+      if (run_preint_pnp_sweep(20000, 1.00, 0.12, 1.35, 3.5, &est_d_us, &est_cost, &est_prom, &est_np)) {
+        estimated_clock_offset_us_ = est_d_us;
+        clock_sync_prelim_ = true;
+        clock_sync_locked_ = true;
+        std::printf(
+            "[ros2_bridge] Online Visual-Inertial Preint-PnP-SO(3) vs 1 kHz SPI IMU clock offset locked: "
+            "%+ld us (rms_eq=%.3f deg, prom=%.1fx, %zu poses)!\n",
+            static_cast<long>(estimated_clock_offset_us_),
+            std::sqrt(2.0 * est_cost) * (180.0 / std::numbers::pi),
+            est_prom,
+            est_np);
+        return;
+      }
+      // Stage 1 (Coarse Liftoff Pre-Lock): cancels ~95% of turn-on skew at 1.3-deg excursion before
+      // liftoff rate exceeds 40 deg/s, refined to sub-0.1 ms by Stage 2 ~25 ms later!
+      if (!clock_sync_prelim_ &&
+          run_preint_pnp_sweep(8000, 0.45, 0.022, 0.40, 2.2, &est_d_us, &est_cost, &est_prom, &est_np)) {
+        estimated_clock_offset_us_ = est_d_us;
+        clock_sync_prelim_ = true;
       }
     }
 
@@ -2405,7 +2443,8 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     }
 
     // 3. Air-Unit Exposure-Midpoint Lookup + Hardware NVENC H.265 + 116B PREFIX_SEI_NUT + Kernel UDP!
-    if (clock_sync_locked_ && applied_clock_offset_us_ != estimated_clock_offset_us_) {
+    if ((clock_sync_locked_ || clock_sync_prelim_) &&
+        applied_clock_offset_us_ != estimated_clock_offset_us_) {
       if (phase != "acro_corridor") {
         applied_clock_offset_us_ = estimated_clock_offset_us_;
       } else if (!last_frame_coasted_) {
@@ -2450,17 +2489,26 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
         (log_telemetry && !record_masks_ && !saved_snapshot_png_ && cam_seq_idx == 480);
 
     std::vector<std::uint8_t> composited_rgba8;
-    std::vector<std::uint8_t> bg_only_rgba8;
+    std::vector<std::uint8_t> mask_ref_rgba8;
     if (grade_this_frame) {
-      // First pass with ar_opacity = 0.0f reads back decoded NV12 background so visible AR gate
-      // silhouette mask M_ar(u,v) is isolated cleanly without grass/sky color false-positives!
-      vk_pipeline_.render_zero_copy_nv12(
+      // Render AR occlusion mask pass over a constant neutral dark (48, 48, 48) reference background
+      // (matching CF-5) so silhouette IoU & shimmer measurement are 100% invariant to bright sunlit
+      // concrete roofs, specular metal glare, or green turf matching gate RGB hues!
+      static thread_local std::vector<std::uint8_t> ref_dark_bg_rgba8;
+      const std::size_t rgba_bytes = static_cast<std::size_t>(intr_.width) * intr_.height * 4u;
+      if (ref_dark_bg_rgba8.size() != rgba_bytes) {
+        ref_dark_bg_rgba8.assign(rgba_bytes, 48u);
+        for (std::size_t a = 3u; a < rgba_bytes; a += 4u) {
+          ref_dark_bg_rgba8[a] = 255u;
+        }
+      }
+      vk_pipeline_.render_and_readback_rgba8(
           resolved.T_world_cam,
-          pkt_opt->image,
+          ref_dark_bg_rgba8,
           occlusion_provider_.expanded_triangles_enu(),
           virtual_gates_enu_,
-          0.0f,
-          &bg_only_rgba8,
+          resolved.ar_opacity,
+          mask_ref_rgba8,
           nullptr);
     }
 
@@ -2499,17 +2547,15 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
           pkt_opt->pose_header.t_exp_mid_us);
     }
 
-    if (grade_this_frame && composited_rgba8.size() == bg_only_rgba8.size()) {
+    if (grade_this_frame && !mask_ref_rgba8.empty() &&
+        composited_rgba8.size() == mask_ref_rgba8.size()) {
       const std::size_t num_px = static_cast<std::size_t>(intr_.width) * intr_.height;
       std::vector<std::uint8_t> ar_mask(num_px, 0u);
       std::size_t active_ar_px = 0;
       for (std::size_t p = 0; p < num_px; ++p) {
-        const int dr = std::abs(static_cast<int>(composited_rgba8[p * 4u + 0u]) -
-                                static_cast<int>(bg_only_rgba8[p * 4u + 0u]));
-        const int dg = std::abs(static_cast<int>(composited_rgba8[p * 4u + 1u]) -
-                                static_cast<int>(bg_only_rgba8[p * 4u + 1u]));
-        const int db = std::abs(static_cast<int>(composited_rgba8[p * 4u + 2u]) -
-                                static_cast<int>(bg_only_rgba8[p * 4u + 2u]));
+        const int dr = std::abs(static_cast<int>(mask_ref_rgba8[p * 4u + 0u]) - 48);
+        const int dg = std::abs(static_cast<int>(mask_ref_rgba8[p * 4u + 1u]) - 48);
+        const int db = std::abs(static_cast<int>(mask_ref_rgba8[p * 4u + 2u]) - 48);
         const int md = std::max({dr, dg, db});
         if (md >= 6) {
           ar_mask[p] = static_cast<std::uint8_t>(std::min(255, md));
@@ -2621,6 +2667,7 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
   std::uint32_t pad_luma_frames_ = 0u;
   std::vector<ar_fpv::CameraImuSample> pad_imu_buffer_;
 
+  bool clock_sync_prelim_ = false;
   bool clock_sync_locked_ = false;
   std::int64_t estimated_clock_offset_us_ = 0;
   std::int64_t applied_clock_offset_us_ = 0;

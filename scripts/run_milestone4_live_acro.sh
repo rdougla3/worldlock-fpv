@@ -116,6 +116,18 @@ while [[ $# -gt 0 ]]; do
       ISAAC_ARGS+=("--duration-s" "$2")
       shift 2
       ;;
+    --arena-preset)
+      ISAAC_ARGS+=("--arena-preset" "$2")
+      shift 2
+      ;;
+    --override-occlusion-glb)
+      ISAAC_ARGS+=("--override-occlusion-glb" "$2")
+      shift 2
+      ;;
+    --out-perf-json)
+      PERF_REPORT_JSON="$2"
+      shift 2
+      ;;
     *)
       shift
       ;;

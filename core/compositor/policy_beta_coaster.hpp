@@ -145,16 +145,29 @@ class PolicyBetaCoaster {
             est_v_body_enu_ = 0.78 * v_body_raw + 0.22 * est_v_body_enu_;
           }
           if (trans_shock) {
-            post_shock_cooldown_ = 6u;
+            post_shock_cooldown_ = 16u;
           } else if (post_shock_cooldown_ > 0u) {
             --post_shock_cooldown_;
           }
           if (trans_shock || post_shock_cooldown_ > 0u) {
             // Filter sub-2 ms rigid ground-slap gyro spikes using the actual 8.33 ms SO(3) chord
-            // rotation w0_valid_rdf while preserving 100% of steady post-impact skid tipping!
+            // rotation w0_valid_rdf, and project non-reversing frictional ground-settle arrest
+            // (`v < 0.45 m/s`, `|omega_new| < 0.85 * |omega_prev|`) so secondary bounces on the
+            // floor arrest cleanly at zero instead of overshooting backward!
             if (omega_coast_seed.dot(w0_valid_rdf) <= 0.0 ||
                 omega_coast_seed.norm() > 1.15 * w0_valid_rdf.norm()) {
               omega_coast_seed = w0_valid_rdf;
+            }
+            if (!trans_shock && v_body_raw.norm() < 0.45 && dt_valid_s <= 0.020) {
+              for (int a = 0; a < 3; ++a) {
+                if (omega_cam_new[a] * last_valid_omega_cam_rdf_[a] > 0.0 &&
+                    std::abs(omega_cam_new[a]) < 0.85 * std::abs(last_valid_omega_cam_rdf_[a])) {
+                  const double w_proj =
+                      omega_cam_new[a] + (omega_cam_new[a] - last_valid_omega_cam_rdf_[a]);
+                  omega_coast_seed[a] =
+                      (w_proj * omega_cam_new[a] > 0.0) ? w_proj : 0.0;
+                }
+              }
             }
           }
           // Auto-adapt single-frame cadence across operational 120 Hz (8.33 ms), 90 Hz (11.11 ms),
@@ -238,10 +251,13 @@ class PolicyBetaCoaster {
                       // 33 ms-old pre-exit wm3/wm4 taps!
                       ws_t0[a] = 0.75 * omega_cam_new[a] + 0.25 * w0_rdf[a];
                       c_alpha[a] = ca_recent;
-                    } else if (d_inst * ca_base[a] < 0.0 && std::abs(d_inst) >= 0.08) {
-                      ws_t0[a] = 0.45 * omega_cam_new[a] + 0.55 * w0_rdf[a];
-                      c_alpha[a] = 0.15 * ca_inst;
-                    } else if (std::abs(omega_cam_new[a] - w_pred_t0) > 0.32 &&
+                    } else if ((!dterm_ripple && d_inst * ca_base[a] < 0.0 &&
+                                std::abs(d_inst) >= 0.022) ||
+                               (d_inst * ca_base[a] < 0.0 && std::abs(d_inst) >= 0.08)) {
+                      ws_t0[a] = 0.65 * omega_cam_new[a] + 0.35 * w0_rdf[a];
+                      c_alpha[a] = 0.20 * ca_inst;
+                    } else if (!dterm_ripple &&
+                               std::abs(omega_cam_new[a] - w_pred_t0) > 0.14 &&
                                d_inst * d_prev > 0.0) {
                       // Rapid monotonic >60 rad/s^2 flare/snap onset or post-inflection ramp:
                       // anchor strictly to exact 1 kHz SPI gyro omega_cam_new at t_0 (discarding

@@ -101,3 +101,15 @@ if(TARGET ar_fpv_perf_analyzer_lib)
     add_test(NAME test_milestone5_hardening_audit_gaps COMMAND test_milestone5_hardening_audit_gaps)
   endif()
 endif()
+
+if(TARGET ar_fpv_arena_mapper_lib AND AR_FPV_ENABLE_VULKAN)
+  add_executable(test_arena_mapper test_arena_mapper.cpp)
+  target_link_libraries(test_arena_mapper PRIVATE
+    ar_fpv_arena_mapper_lib
+    ar_fpv_compositor
+    ar_fpv_occlusion_static
+    ar_fpv_camera_models
+    ar_fpv_interfaces
+  )
+  add_test(NAME test_arena_mapper COMMAND test_arena_mapper)
+endif()

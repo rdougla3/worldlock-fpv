@@ -44,6 +44,12 @@ from outdoor_arena_builder import (
     populate_isaac_usd_stage,
     terrain_height_enu,
 )
+from compound_urban_park_arena import (
+    COMPOUND_TREES,
+    compound_terrain_height_enu,
+    export_compound_arena_manifest,
+    populate_compound_urban_park_usd_stage,
+)
 
 
 # -----------------------------------------------------------------------------
@@ -357,6 +363,18 @@ def main() -> None:
         default=0.0,
         help="Flight duration in seconds (0 = fly indefinitely until Ctrl+C / window closed)",
     )
+    parser.add_argument(
+        "--arena-preset",
+        choices=["meadow_trees", "compound_urban_park"],
+        default="meadow_trees",
+        help="Arena USD environment: Milestone 3-5 'meadow_trees' or Parallel Track M 'compound_urban_park' (buildings, overhangs, glass, poles & trees)",
+    )
+    parser.add_argument(
+        "--override-occlusion-glb",
+        type=Path,
+        default=None,
+        help="Optional scanned .glb occlusion mesh path injected into arena_manifest.json while Isaac Sim renders full physical USD GT",
+    )
     parser.add_argument("--ready-file", type=Path, default=None)
     parser.add_argument("--summary-json", type=Path, default=None)
     args = parser.parse_args()
@@ -365,26 +383,40 @@ def main() -> None:
 
     args.arena_dir.mkdir(parents=True, exist_ok=True)
     board_png = args.arena_dir / "calibration_board_tag36h11.png"
-    glb_path = args.arena_dir / "outdoor_arena_occlusion.glb"
     manifest_path = args.arena_dir / "arena_manifest.json"
 
-    board_spec = generate_calibration_board_png(board_png, tex_px=2048)
-    verts_enu, tris, mesh_stats = build_adaptive_arena_geometry_enu()
-    glb_info = export_binary_glb_enu(glb_path, verts_enu, tris)
-    intr = default_fisheye_intrinsics(mode_1080p=False)
-
-    manifest = {
-        "coordinate_frame": "ENU_meters",
-        "intrinsics": intr,
-        "calibration_board": board_spec,
-        "calibration_board_texture_png": str(board_png),
-        "occlusion_mesh_glb": str(glb_path),
-        "occlusion_mesh_stats": {**mesh_stats, **glb_info},
-        "trees": [t.__dict__ for t in ARENA_TREES],
-        "virtual_race_gates": list(VIRTUAL_RACE_GATES),
-    }
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
+    if args.arena_preset == "compound_urban_park":
+        manifest = export_compound_arena_manifest(
+            args.arena_dir, override_occlusion_glb=args.override_occlusion_glb
+        )
+        intr = manifest["intrinsics"]
+        verts_enu, tris = None, None
+        active_terrain_fn = compound_terrain_height_enu
+    else:
+        glb_path = args.arena_dir / "outdoor_arena_occlusion.glb"
+        board_spec = generate_calibration_board_png(board_png, tex_px=2048)
+        verts_enu, tris, mesh_stats = build_adaptive_arena_geometry_enu()
+        glb_info = export_binary_glb_enu(glb_path, verts_enu, tris)
+        intr = default_fisheye_intrinsics(mode_1080p=False)
+        active_occ_glb = (
+            str(args.override_occlusion_glb.resolve())
+            if args.override_occlusion_glb is not None
+            else str(glb_path)
+        )
+        manifest = {
+            "coordinate_frame": "ENU_meters",
+            "arena_preset": "meadow_trees",
+            "intrinsics": intr,
+            "calibration_board": board_spec,
+            "calibration_board_texture_png": str(board_png),
+            "occlusion_mesh_glb": active_occ_glb,
+            "occlusion_mesh_stats": {**mesh_stats, **glb_info},
+            "trees": [t.__dict__ for t in ARENA_TREES],
+            "virtual_race_gates": list(VIRTUAL_RACE_GATES),
+        }
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        active_terrain_fn = terrain_height_enu
 
     elrs = LinuxElrsEvdevJoystick(args.joystick_dev, args.channel_map)
     has_hw_elrs = elrs.try_open()
@@ -661,15 +693,33 @@ def main() -> None:
 
                 near_canopy = False
                 if self._rtk_mode == "multipath" and pos[0] > 3.5:
-                    for tr in ARENA_TREES:
-                        tree_top_m = tr.trunk_height_m + tr.canopy_height_m + 0.35
+                    if args.arena_preset == "compound_urban_park":
+                        for tr in COMPOUND_TREES:
+                            tree_top_m = float(tr["h_trunk"] + tr["h_can"] + 0.35)
+                            if (
+                                float(pos[2]) <= tree_top_m
+                                and math.hypot(float(pos[0]) - float(tr["x"]), float(pos[1]) - float(tr["y"]))
+                                < (float(tr["r_can"]) + 0.45)
+                            ):
+                                near_canopy = True
+                                break
                         if (
-                            float(pos[2]) <= tree_top_m
-                            and math.hypot(float(pos[0]) - tr.x_enu, float(pos[1]) - tr.y_enu)
-                            < (tr.canopy_radius_m + 0.45)
+                            not near_canopy
+                            and 17.8 <= float(pos[0]) <= 23.8
+                            and -3.6 <= float(pos[1]) <= -0.35
+                            and float(pos[2]) <= 4.10
                         ):
                             near_canopy = True
-                            break
+                    else:
+                        for tr in ARENA_TREES:
+                            tree_top_m = tr.trunk_height_m + tr.canopy_height_m + 0.35
+                            if (
+                                float(pos[2]) <= tree_top_m
+                                and math.hypot(float(pos[0]) - tr.x_enu, float(pos[1]) - tr.y_enu)
+                                < (tr.canopy_radius_m + 0.45)
+                            ):
+                                near_canopy = True
+                                break
 
                 if self._rtk_mode == "fixed":
                     noise_p = self._rng.normal(0.0, [0.0035, 0.0035, 0.0050])
@@ -783,7 +833,10 @@ def main() -> None:
         pg.initialize_world()
 
         stage = omni.usd.get_context().get_stage()
-        populate_isaac_usd_stage(stage, board_png, verts_enu, tris)
+        if args.arena_preset == "compound_urban_park":
+            populate_compound_urban_park_usd_stage(stage, board_png, args.arena_dir / "textures")
+        else:
+            populate_isaac_usd_stage(stage, board_png, verts_enu, tris)
         if not args.legacy_baseline:
             stage.SetTimeCodesPerSecond(float(args.fps))
             omni.timeline.get_timeline_interface().set_time_codes_per_second(float(args.fps))
@@ -870,28 +923,32 @@ def main() -> None:
             )
             m_cfg.drag = LinearDrag([0.22, 0.22, 0.35])
 
+        imu_sensor = None
+        mag_sensor = None
         if not args.unhardened_px4_ekf and not args.legacy_baseline:
             # 24 Hz (10-substep exact harmonic of 240 Hz PhysX; u-blox ZED-F9P 25 Hz raw RTK mode)
             rtk_gps_sensor = RtkFpvGpsSensor(args.rtk_mode, 24.0, rng)
+            imu_sensor = LockstepMidpointImuSensor(
+                {
+                    "update_rate": physics_hz,
+                    "gyroscope": {
+                        "noise_density": 1.5e-4,
+                        "random_walk": 1.0e-5,
+                        "turn_on_bias_sigma": 0.0,
+                    },
+                    "accelerometer": {
+                        "noise_density": 1.5e-3,
+                        "random_walk": 1.0e-3,
+                        "turn_on_bias_sigma": 0.0,
+                    },
+                },
+                rng,
+            )
+            mag_sensor = WmmMatchedCleanMagnetometer(physics_hz, rng)
             m_cfg.sensors = [
                 Barometer({"update_rate": physics_hz}),
-                LockstepMidpointImuSensor(
-                    {
-                        "update_rate": physics_hz,
-                        "gyroscope": {
-                            "noise_density": 1.5e-4,
-                            "random_walk": 1.0e-5,
-                            "turn_on_bias_sigma": 0.0,
-                        },
-                        "accelerometer": {
-                            "noise_density": 1.5e-3,
-                            "random_walk": 1.0e-3,
-                            "turn_on_bias_sigma": 0.0,
-                        },
-                    },
-                    rng,
-                ),
-                WmmMatchedCleanMagnetometer(physics_hz, rng),
+                imu_sensor,
+                mag_sensor,
                 rtk_gps_sensor,
             ]
 
@@ -1156,13 +1213,23 @@ def main() -> None:
                 if ms.get_type() in ("LOCAL_POSITION_NED", "ATTITUDE_QUATERNION"):
                     latest_seen_boot_ms = int(ms.time_boot_ms)
             rclpy.spin_once(node, timeout_sec=0.005)
-            if pub_img.get_subscription_count() > 0 and pub_imu.get_subscription_count() > 0:
+            if (
+                pub_img.get_subscription_count() > 0
+                and pub_imu.get_subscription_count() > 0
+                and pub_ekf_pose.get_subscription_count() > 0
+                and pub_ekf_twist.get_subscription_count() > 0
+                and pub_status.get_subscription_count() > 0
+            ):
                 break
 
         t_base_us = 1_000_000
         rng = np.random.default_rng(20261223)
         if rtk_gps_sensor is not None:
             rtk_gps_sensor._rng = np.random.default_rng(20261224)
+        if imu_sensor is not None:
+            imu_sensor._rng = np.random.default_rng(20261225)
+        if mag_sensor is not None:
+            mag_sensor._rng = np.random.default_rng(20261226)
         step_dt_us = int(round(1_000_000.0 / float(args.fps)))
         sim_t0_s = float(SimulationManager.get_simulation_time())
         t_curr_us = t_base_us
@@ -1428,7 +1495,7 @@ def main() -> None:
                                 else 0.82
                             )
                             agl_now_m = float(p_enu[2]) - float(
-                                terrain_height_enu(float(p_enu[0]), float(p_enu[1]))
+                                active_terrain_fn(float(p_enu[0]), float(p_enu[1]))
                             )
                             if free3d_t >= 14.45 and latest_body_accel_g >= 4.0 and agl_now_m < 0.48:
                                 crashed_on_ground = True
@@ -1444,7 +1511,7 @@ def main() -> None:
                                 #   [2.25..3.90s]: Steep punch-out climb to orbit entry (11.5, 0.0, 9.3)
                                 #   [3.90..9.20s]: Full 360-deg banked funnel orbit (R=7.0m, z=9.3-10.2m) around (18.5, 0.0)
                                 u_hop = smooth5((t_q - 0.85) / 0.82)
-                                u_glide = max(0.0, min(1.0, (t_q - 1.67) / 0.58))
+                                u_glide = smooth5((t_q - 1.67) / 0.58)
                                 u_climb = smooth5((t_q - 2.25) / 1.65)
                                 u_orb = smooth5((t_q - 3.90) / 5.30)
                                 u_dz = smooth5((t_q - 9.05) / 3.10)
@@ -1581,7 +1648,7 @@ def main() -> None:
                                 -0.30, min(0.30, -0.24 * y_corridor_err + 0.16 * float(v_enu[1]))
                             )
                             agl_now_m = float(p_enu[2]) - float(
-                                terrain_height_enu(float(p_enu[0]), float(p_enu[1]))
+                                active_terrain_fn(float(p_enu[0]), float(p_enu[1]))
                             )
                             if rel_s >= 7.40 and latest_body_accel_g >= 4.0 and agl_now_m < 0.45:
                                 crashed_on_ground = True
@@ -1632,11 +1699,13 @@ def main() -> None:
                                 # Controlled hard FPV ground-impact crash dive AFTER clearing Gate 0
                                 # (`x > 17.15 m` so we never pitch upward underneath Gate 0's overhead
                                 # bar), braking forward speed to touch down on flat meadow at x ~ 19.3 m!
-                                pitch_cmd_rad = (
-                                    -0.10
-                                    if float(p_enu[0]) < 17.15
-                                    else max(-0.04, min(0.48, 0.30 * float(v_enu[0])))
+                                flare_x0 = max(
+                                    17.15, float(manifest["virtual_race_gates"][0]["x_enu_m"]) + 0.35
                                 )
+                                u_flare_x = max(0.0, min(1.0, (float(p_enu[0]) - flare_x0) / 0.55))
+                                u_flare_s = u_flare_x * u_flare_x * (3.0 - 2.0 * u_flare_x)
+                                pitch_flare_target = max(-0.04, min(0.48, 0.30 * float(v_enu[0])))
+                                pitch_cmd_rad = (1.0 - u_flare_s) * (-0.10) + u_flare_s * pitch_flare_target
                                 roll_cmd_rad = roll_corridor
                                 v_target_z = -1.75 if agl_now_m > 1.30 else -0.88
                                 tilt_flare = 1.0 / max(0.70, math.cos(pitch_cmd_rad) * math.cos(roll_cmd_rad))
@@ -2147,7 +2216,7 @@ def main() -> None:
                                     if (t_fi - last_saved_depth_fi) >= 2:
                                         d_f32 = snap_depth_raw.copy()
                                         if float(target_rec["p_enu_cam_m"][2]) > 0.22:
-                                            d_f32[d_f32 < 0.52] = 1.0e9
+                                            d_f32[d_f32 < 0.36] = 1.0e9
                                         depth_bin_name = f"gt_depth_{t_fi:04d}.bin"
                                         args.gt_out_dir.mkdir(parents=True, exist_ok=True)
                                         with open(args.gt_out_dir / depth_bin_name, "wb") as df:

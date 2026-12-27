@@ -92,6 +92,7 @@ add_subdirectory(sim/replay_runner)
 add_subdirectory(sim/loopback_profiler)
 add_subdirectory(tools/pad_calibrator)
 add_subdirectory(tools/perf_analyzer)
+add_subdirectory(tools/arena_mapper)
 
 if(AR_FPV_BUILD_TESTS)
   enable_testing()
