@@ -1,0 +1,31 @@
+(kicad_sch
+  (version 20230121)
+  (generator "ar_fpv_carrier_builder")
+  (uuid "9017bd96-412f-4abc-a7e2-2c0d1e7878f2")
+  (paper "A3")
+  (title_block
+    (title "WorldLock FPV — Orange Pi CM5 (RK3588S) Minimalistic 4-Layer Drone Carrier")
+    (date "2026-12-27")
+    (rev "v1.0")
+    (company "ar_fpv / AOS 5 V5.1 Mezzanine")
+    (comment 1 "Authentic Xunlong OPi CM5 V1.1 Pinout (NOT Radxa CM5 compatible)")
+    (comment 2 "Stackup: JLC04161H-7628 4-Layer 1.6mm ENIG (90R USB / 100R MIPI CSI)")
+  )
+  (text "ORANGE PI CM5 (8GB+32GB RK3588S) MINIMALISTIC CARRIER — NET & PINOUT SUMMARY\n\n"
+        "1. POWER STAGE (6S LiPo 18-25.2V -> +5V_SYS 5.088V @ 5A -> +3V3_SENS 3.30V):\n"
+        "   - J_VBAT -> D1 SMBJ28A TVS + C1/C2 2x22uF 35V -> U1 SCT2450STER + L1 4.7uH + R1 53.6k / R2 10.0k\n"
+        "   - +5V_SYS -> JP1 VBUS (Pins 77,79,81,83,85,87), J_WFB.1 (BL-M8812EU2), J_RTK.1 (UM980), U2 LP5907-3.3\n"
+        "   - J_USBC VBUS -> D2 SS34 Schottky -> +5V_SYS (Zero-backfeed bench MASKROM flashing)\n\n"
+        "2. 3.3V IO DOMAIN STRAPPING (ZERO 1.8V BANK EXPOSURE):\n"
+        "   - JP1-84/86 (VCC_3V3_S3) -> R3 0R -> JP1-78 (GPIO_VREF = 3.3V) + C12 100nF\n"
+        "   - J_IMU (6P JST-GH): +3V3_SENS, SPI0_M2 (JP1-31/29/27/37), FSYNC PWM14_M2 (JP1-35), DRDY (JP1-25)\n"
+        "   - J_CAM (22P 0.5mm FPC): 4-Lane MIPI_CSI0_RX (JP2-15..41), I2C4_M3 (JP1-28/30), MCLK (JP1-41), FSYNC (JP1-35)\n"
+        "   - J_FC  (6P JST-GH): PX4 Kakute H743 UART3_M2 (JP1-100, JP2-6) + TIMESYNC (JP2-9)\n"
+        "   - J_RTK (6P JST-GH): UM980 Multi-Band RTK UART0_M2 (JP3-93, JP1-21) + 1PPS (JP1-97)\n"
+        "   - J_WFB (4P JST-GH): RTL8812EU USB20_HOST0 (JP3-13/15) + D4 USBLC6-2SC6\n"
+        "   - J_USBC + SW1: TYPEC0_OTG (JP2-3/5) + D3 USBLC6-2SC6 + 5.1k CC1/CC2 + SARADC_IN0_BOOT (JP1-93)"
+    (at 45 55 0)
+    (effects (font (size 2.2 2.2)) (justify left top))
+    (uuid "7560cee9-0bc2-4039-ba99-ff57c20d6960")
+  )
+)

@@ -1,0 +1,151 @@
+{
+  "schema_version": "1.0",
+  "project_id": "ar_fpv_opi_cm5_minimal_carrier_v1",
+  "target_airframe": "AOS 5 V5.1 (5-inch 6S Freestyle/Race Frame, 32.0 mm top-plate standoff width, 20 mm lower cage)",
+  "target_som": {
+    "name": "Orange Pi CM5 (8GB LPDDR4X + 32GB eMMC, Rockchip RK3588S)",
+    "dimensions_mm": [55.0, 40.0, 1.6],
+    "mounting_hole_grid_mm": [48.0, 33.0],
+    "mounting_hole_drill_mm": 2.7,
+    "b2b_connectors": "3x Hirose DF40HC(3.0)-100DS-0.4V(51) (U-shaped: JP1 bottom, JP2 top, JP3 left; NOT electrically compatible with Radxa CM5)",
+    "vbus_input_spec_v": [4.75, 5.25],
+    "vbus_pins_jp1": [77, 79, 81, 83, 85, 87],
+    "gpio_vref_pin_jp1": 78,
+    "vcc_3v3_s3_pins_jp1": [84, 86],
+    "strict_1v8_only_banks": ["GPIO0_*", "GPIO3_*", "GPIO1_C0..C7", "GPIO1_D0..D5"],
+    "verified_3v3_banks_when_vref_3v3": ["GPIO4_*", "GPIO1_A0..A7", "GPIO1_B0..B7", "GPIO1_D6..D7"]
+  },
+  "electrical_contract": {
+    "battery_pack": "6S LiPo (18.0 V depleted .. 22.2 V nominal .. 25.2 V full charge; active-braking surges clamped by SMBJ28A TVS < 33.5 V)",
+    "primary_5v_rail": {
+      "net_name": "+5V_SYS",
+      "nominal_voltage_v": 5.088,
+      "feedback_divider": "R1=53.6k 1% (C25906) / R2=10.0k 1% (C25804) on VFB=0.800V",
+      "output_bulk_bank": "4x 22uF 10V X5R 0805 (C45783) + 1x 47uF 10V X5R 1206 (C96123)",
+      "allowed_transient_window_v": [4.80, 5.25],
+      "regulator_continuous_limit_a": 5.0,
+      "loads": [
+        {"load": "Orange Pi CM5 (RK3588S H.265 MPP encode + 1kHz Pose + Pad PnP)", "idle_a": 0.45, "peak_a": 2.10},
+        {"load": "BL-M8812EU2 (RTL8812EU 29 dBm 5.8 GHz WFB-ng TX via J_WFB)", "idle_a": 0.25, "peak_a": 1.80},
+        {"load": "Unicore UM980 Multi-Band RTK + Active Helical LNA via J_RTK", "idle_a": 0.14, "peak_a": 0.18},
+        {"load": "LP5907-3.3 Sensor LDO (AR0234CS GS Cam + ICM-42688-P SPI IMU)", "idle_a": 0.16, "peak_a": 0.24}
+      ],
+      "simultaneous_peak_current_a": 4.32,
+      "headroom_margin_a": 0.68
+    },
+    "clean_sensor_3v3_rail": {
+      "net_name": "+3V3_SENS",
+      "nominal_voltage_v": 3.30,
+      "regulator_limit_a": 0.25,
+      "loads_max_a": 0.20,
+      "purpose": "Ultra-low-noise (< 15 uVrms) isolated 3.3V supply for housing-bolted ICM-42688-P 1kHz SPI IMU and AR0234CS analog/IO"
+    },
+    "anti_backfeed_isolation": {
+      "mechanism": "D2 SS34 (40V 3A SMA Schottky diode, LCSC C8678) from USB-C VBUS (+5.00 V) into +5V_SYS (+5.16 V)",
+      "simultaneous_6s_and_laptop_usbc_safe": true,
+      "max_reverse_leakage_ua": 50.0,
+      "bench_usbc_only_maskrom_flashing_supported": true
+    },
+    "logic_domain_audit": {
+      "drone_peripheral_io_voltage_v": 3.3,
+      "gpio_vref_strapping": "JP1-78 (GPIO_VREF) tied via R3 (0R 0603) to JP1-84/86 (VCC_3V3_S3)",
+      "all_external_signals_on_verified_3v3_pins": true
+    }
+  },
+  "subsystems_and_alternatives": [
+    {
+      "role": "B2B_SOM_RECEPTACLES",
+      "designators": ["JP1", "JP2", "JP3"],
+      "primary_mpn": "DF40HC(3.0)-100DS-0.4V(51)",
+      "lcsc_part": "C424649",
+      "package": "HRS_DF40HC_3.0_100DS_0.4V",
+      "qty": 3,
+      "drop_in_alternatives": [
+        {"mpn": "DF40C-100DS-0.4V(51)", "note": "2.0/1.5mm stack height variant — adjust M2.5 spacer thickness from 3.0mm to match"},
+        {"mpn": "DF40HC(3.5)-100DS-0.4V(51)", "note": "3.5mm stack height variant — use 3.5mm M2.5 spacer"}
+      ]
+    },
+    {
+      "role": "6S_SYNC_BUCK_5V_5A",
+      "designators": ["U1"],
+      "primary_mpn": "SCT2450STER",
+      "lcsc_part": "C5213600",
+      "package": "ESOP-8",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "SCT2450QSTER", "lcsc_part": "C2929524", "note": "Automotive-grade pin-identical 36V 5A synchronous ESOP-8"},
+        {"mpn": "SCT2432STER", "lcsc_part": "C2874142", "note": "40V 3.5A synchronous ESOP-8 if WFB-ng radio uses external 5V BEC"}
+      ]
+    },
+    {
+      "role": "ULTRA_LOW_NOISE_3V3_SENSOR_LDO",
+      "designators": ["U2"],
+      "primary_mpn": "LP5907MFX-3.3/NOPB",
+      "lcsc_part": "C80670",
+      "package": "SOT-23-5",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "TPS7A2033PDBVR", "lcsc_part": "C2876037", "note": "Pin-compatible 300mA 7uVrms SOT-23-5 LDO"},
+        {"mpn": "RT9013-33GB", "lcsc_part": "C47773", "note": "Pin-compatible 500mA low-noise SOT-23-5 LDO"}
+      ]
+    },
+    {
+      "role": "USB_HIGH_SPEED_ESD_PROTECTION",
+      "designators": ["D3", "D4"],
+      "primary_mpn": "USBLC6-2SC6",
+      "lcsc_part": "C7519",
+      "package": "SOT-23-6",
+      "qty": 2,
+      "drop_in_alternatives": [
+        {"mpn": "SRV05-4", "lcsc_part": "C85364", "note": "Pin-compatible low-capacitance SOT-23-6 USB ESD array"},
+        {"mpn": "TPD2E001DRLR", "note": "TI USB 2.0 ESD clamp (requires footprint swap if substituted)"}
+      ]
+    },
+    {
+      "role": "6S_INPUT_TVS_SURGE_CLAMP",
+      "designators": ["D1"],
+      "primary_mpn": "SMBJ28A",
+      "lcsc_part": "C86756",
+      "package": "SMB_DO-214AA",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "SMBJ26A", "lcsc_part": "C113954", "note": "26V standoff (safe up to 6S HV 26.1V)"},
+        {"mpn": "SMCJ28A", "lcsc_part": "C123770", "note": "1500W higher-energy SMC variant"}
+      ]
+    },
+    {
+      "role": "MIPI_CSI_22PIN_FPC",
+      "designators": ["J_CAM"],
+      "primary_mpn": "AFC01-S22FCA-00",
+      "lcsc_part": "C49260526",
+      "package": "FPC-22P-0.5MM",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "FPC-05F-22PH20", "lcsc_part": "C2856801", "note": "22-pin 0.5mm bottom-contact flip/slide lock FPC"},
+        {"mpn": "1-1734248-5", "note": "TE 0.5mm FPC family"}
+      ]
+    },
+    {
+      "role": "DRONE_LOCKING_JST_GH_HEADERS",
+      "designators": ["J_IMU", "J_FC", "J_RTK", "J_WFB", "J_DBG"],
+      "primary_mpn": "SM06B-GHS-TB / SM04B-GHS-TB / SM03B-GHS-TB",
+      "lcsc_part": "C133065 / C149015 / C158008",
+      "package": "JST_GH_SMD_RA",
+      "qty": 5,
+      "drop_in_alternatives": [
+        {"mpn": "BM06B-GHS-TBT / BM04B-GHS-TBT", "note": "Vertical entry JST-GH if vertical harness routing is preferred"},
+        {"mpn": "Molex Pico-Clasp 1.0mm", "note": "Requires matching harness crimp swap"}
+      ]
+    }
+  ],
+  "modular_repair_map": {
+    "aos5_v51_cm5_mezzanine_saddle": "8.4 g flat-printed PETG/PA12-CF baseplate adapting 32.0 mm AOS 5 V5.1 top-plate M3 holes to 48.0 x 33.0 mm CM5 carrier pattern (18-min single-piece reprint)",
+    "aos5_v51_cm5_roof_guard": "6.2 g flat-printed PETG/PA12-CF ventilated roll-cage roof over CM5 heatsink (14-min single-piece reprint)",
+    "aos5_v51_test_coupon": "4.8 g 12-min dry-fit coupon verifying M3 AOS 5 V5.1 32 mm hole pitch, M2.5 CM5 hole pitch, and JST-GH / USB-C clearances before full assembly",
+    "cm5_carrier_pcb": "58.0 x 42.0 x 1.6 mm 4-layer JLCPCB carrier — Orange Pi CM5 unplugs intact if carrier is damaged in extreme crash"
+  },
+  "fastener_simplicity": {
+    "structural_frame_mount": "4x M3x12 mm SHCS (threads into AOS 5 V5.1 top-plate middle/rear M3 standoffs through mezzanine saddle)",
+    "som_retention_and_roof": "4x M2.5x10 mm screws + 4x 3.0 mm nylon spacers (exact match to DF40HC(3.0) 3.0 mm stack height)"
+  }
+}

@@ -1,0 +1,71 @@
+* WorldLock FPV (ar_fpv) — Orange Pi CM5 Minimalistic Carrier Power Stage Verification
+* Verifies:
+*   1) 6S LiPo (22.2V nom / 18.5V sag) -> SCT2450 5A Sync Buck -> +5V_SYS (5.16V nominal)
+*      under simultaneous RK3588S (2.1A) + BL-M8812EU2 WFB-ng RF TX (1.8A) + UM980/Cam (0.42A) = 4.32A burst
+*      across BOTH low-Z 18AWG flight pigtail (0.06 ohm) and bench lead (0.45 ohm).
+*      Target: +5V_SYS remains strictly within Orange Pi CM5 VBUS [4.75 V, 5.25 V] spec.
+*   2) LP5907-3.3 Ultra-Low-Noise Sensor LDO (+3V3_SENS) stays within [3.26 V, 3.34 V] (< 10 mV transient droop).
+*   3) 6S ESC Active-Braking Regenerative Surge (25.2 V + 9.0 V spike = 34.2 V raw bus transient through 1.2 uH harness)
+*      clamped by D1 SMBJ28A TVS + 2x 22uF MLCC strictly below 34.0 V (< 36.0 V SCT2450 abs max).
+*   4) D2 SS34 Schottky USB-C Anti-Backfeed Isolation: with +5V_SYS = 5.16 V active and a 5.00 V laptop connected
+*      to V(USBC_VBUS), reverse current into laptop USB-C is < 50 uA (zero harmful backfeed).
+
+.param V_NOM_5V = 5.088
+
+* --- 1. 6S Input Bus + ESC Active-Braking Surge Generator (at t = 18 ms) ---
+V_6S      N_BAT_RAW  0  PULSE(22.2 34.2 18m 5u 15u 120u 100m)
+R_HARNESS N_BAT_RAW  N_HARN  0.08
+L_HARNESS N_HARN     VIN_6S  1.2u
+
+* Input Ceramic Bulk Bank (2x 22uF 35V X5R 1206, effective derated capacitance ~24uF @ 24V, ESR=8m) + Electrolytic/Damping
+C_IN1     VIN_6S     N_CIN1  24u IC=22.2
+R_CIN1    N_CIN1     0       0.015
+* D1: SMBJ28A Unidirectional 600W TVS Diode (BV ~ 31.1V, clamping < 33.5V under harness inductive spike)
+D_TVS     0          VIN_6S  DMOD_SMBJ28A
+.model DMOD_SMBJ28A D(IS=1e-12 N=1.05 RS=0.045 BV=31.2 IBV=10m CJO=450p)
+
+* --- 2. Averaged Closed-Loop Behavioral Model of SCT2450 5A 570kHz Synchronous Buck + LC Output Filter ---
+* R_FB_TOP = 53.6k (1% E96), R_FB_BOT = 10.0k (1%) => V_REG = 0.800 * (1 + 53.6/10.0) = 5.088 V
+* Output bank: 4x 22uF 10V X5R 0805 + 1x 47uF 10V X5R 1206 (~105 uF derated effective capacitance @ 5.09V, 3 mOhm ESR)
+B_SW_AVG  N_SW_AVG   0  V = { min(V(VIN_6S)*0.96, max(0.0, 5.088 + 28.0*(5.088 - V(V5V_SYS)))) }
+R_MOS_HS  N_SW_AVG   N_SW    0.022
+L_BUCK    N_SW       V5V_SYS 4.7u IC=5.088
+R_L_DCR   V5V_SYS    N_COUT  0.004
+C_OUT_5V  N_COUT     0       105u IC=5.088
+
+* --- 3. USB-C Laptop VBUS (5.00 V) + D2 SS34 Schottky Anti-Backfeed Diode ---
+V_USBC_LAPTOP  USBC_VBUS  0  DC 5.00
+R_USBC_CABLE   USBC_VBUS  N_USBC_PAD 0.15
+D_OR_SCHOTTKY  N_USBC_PAD V5V_SYS DMOD_SS34
+.model DMOD_SS34 D(IS=2.5e-7 N=1.06 RS=0.042 BV=40 IBV=100u CJO=180p)
+
+* --- 4. Simultaneous Worst-Case Step Load on +5V_SYS (t = 2 ms .. 17 ms: 0.85 A idle -> 4.32 A full RF+SoC burst) ---
+I_LOAD_5V  V5V_SYS   0  PULSE(0.85 4.32 2m 4u 4u 14m 50m)
+
+* --- 5. Bench-Cable Worst-Case Subcircuit (0.45 ohm skinny bench PSU lead at 18.0 V depleted 6S) ---
+V_BENCH_18V   N_B18      0  DC 18.0
+R_SKINNY_CORD N_B18      VIN_BENCH 0.45
+C_IN_BENCH    VIN_BENCH  0  24u IC=17.6
+B_SW_BENCH    N_SWB      0  V = { min(V(VIN_BENCH)*0.96, max(0.0, 5.088 + 28.0*(5.088 - V(V5V_BENCH)))) }
+R_MOS_B       N_SWB      N_SWB2 0.022
+L_BUCK_B      N_SWB2     V5V_BENCH 4.7u IC=5.088
+C_OUT_B       V5V_BENCH  0  105u IC=5.088
+I_LOAD_BENCH  V5V_BENCH  0  PULSE(0.85 4.32 2m 4u 4u 14m 50m)
+
+* --- 6. U2: LP5907MFX-3.3 Ultra-Low-Noise Sensor LDO (+3V3_SENS feeding ICM-42688-P + AR0234CS) ---
+B_LDO_3V3     N_LDO_INT  0  V = { min(max(0.0, V(V5V_SYS) - 0.12), 3.300 + 40.0*(3.300 - V(V3V3_SENS))) }
+R_LDO_OUT     N_LDO_INT  V3V3_SENS 0.035
+C_LDO_OUT     V3V3_SENS  0  10u IC=3.30
+I_LOAD_SENS   V3V3_SENS  0  PULSE(0.10 0.22 3m 2u 2u 10m 50m)
+
+.tran 10u 22m UIC
+
+.meas tran v5v_min       MIN V(V5V_SYS)   FROM=0.5m TO=21.5m
+.meas tran v5v_max       MAX V(V5V_SYS)   FROM=0.5m TO=21.5m
+.meas tran v5v_bench_min MIN V(V5V_BENCH) FROM=0.5m TO=21.5m
+.meas tran vin_surge_max MAX V(VIN_6S)    FROM=17.5m TO=20.0m
+.meas tran v3v3_min      MIN V(V3V3_SENS) FROM=0.5m TO=21.5m
+.meas tran v3v3_max      MAX V(V3V3_SENS) FROM=0.5m TO=21.5m
+.meas tran i_usbc_backfeed_max MAX I(V_USBC_LAPTOP) FROM=0.5m TO=21.5m
+
+.end

@@ -1,0 +1,13 @@
+{
+  "raw_ngspice_log_path": "/home/dougl/ar_fpv/hardware/cm5_carrier/electrical/ngspice_raw.log",
+  "netlist_path": "/home/dougl/ar_fpv/hardware/cm5_carrier/electrical/cm5_carrier_power_stage.cir",
+  "v5_steady_avg_v": 5.021395,
+  "v5_steady_ripple_mvpp": 12.32059,
+  "v5_burst_min_v": 4.856275,
+  "v5_burst_max_v": 5.196903,
+  "v3v3_imu_avg_v": 3.3,
+  "v3v3_imu_burst_droop_mvpp": 0.0007594939,
+  "vbat_34v_esc_surge_peak_clamped_v": 33.27993,
+  "usb_vbus_reverse_backfeed_ua": 2.71431e-08,
+  "v5_sys_on_usbc_bench_only_v": 4.632252
+}

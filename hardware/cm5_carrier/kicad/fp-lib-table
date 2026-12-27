@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "ar_fpv")(type "KiCad")(uri "${KIPRJMOD}/ar_fpv.pretty")(options "")(descr "Local ar_fpv footprints"))
+)
