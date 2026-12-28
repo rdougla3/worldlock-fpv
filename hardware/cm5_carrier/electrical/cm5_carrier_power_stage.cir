@@ -1,71 +1,91 @@
-* WorldLock FPV (ar_fpv) — Orange Pi CM5 Minimalistic Carrier Power Stage Verification
-* Verifies:
-*   1) 6S LiPo (22.2V nom / 18.5V sag) -> SCT2450 5A Sync Buck -> +5V_SYS (5.16V nominal)
-*      under simultaneous RK3588S (2.1A) + BL-M8812EU2 WFB-ng RF TX (1.8A) + UM980/Cam (0.42A) = 4.32A burst
-*      across BOTH low-Z 18AWG flight pigtail (0.06 ohm) and bench lead (0.45 ohm).
-*      Target: +5V_SYS remains strictly within Orange Pi CM5 VBUS [4.75 V, 5.25 V] spec.
-*   2) LP5907-3.3 Ultra-Low-Noise Sensor LDO (+3V3_SENS) stays within [3.26 V, 3.34 V] (< 10 mV transient droop).
-*   3) 6S ESC Active-Braking Regenerative Surge (25.2 V + 9.0 V spike = 34.2 V raw bus transient through 1.2 uH harness)
-*      clamped by D1 SMBJ28A TVS + 2x 22uF MLCC strictly below 34.0 V (< 36.0 V SCT2450 abs max).
-*   4) D2 SS34 Schottky USB-C Anti-Backfeed Isolation: with +5V_SYS = 5.16 V active and a 5.00 V laptop connected
-*      to V(USBC_VBUS), reverse current into laptop USB-C is < 50 uA (zero harmful backfeed).
+* WorldLock FPV (ar_fpv) — Orange Pi CM5 Minimalistic Carrier Power Stage Verification (Rev 0.2)
+* Energy-conserving SPICE verification of:
+*   1) 6S LiPo (22.2V nom) -> SCT2450STER 5A Sync Buck (+5V_BUCK = 5.192V via R1=54.9k/R2=10.0k)
+*      -> U3 LM66200DRLR (41 mOhm Dual Ideal Diode Power Mux) -> +5V_SYS (CM5 + LP5907 3.3V LDO),
+*      while +5V_BUCK directly feeds BL-M8812EU2 WFB-ng RF TX (1.80A) + UM980 RTK (0.18A) = 4.32A total burst.
+*      Includes coupled buck input current sink (eta = 88%) and extracted 1oz B.Cu PCB trace resistance.
+*   2) 18.0V Depleted 6S across 0.45-ohm skinny bench PSU cord with true input power draw (I_in ~ 1.38A).
+*   3) USB-C Bench-Only MASKROM Flashing (V_6S = 0V, V_USBC = 4.95V, 0.10R USB-C cable -> U3 Ch2 41 mOhm):
+*      U3 Ch1 blocks +5V_SYS from backfeeding +5V_BUCK (WFB-ng/RTK draw 0A), keeping V(JP1_VBUS) >= 4.75V & I_USBC <= 1.50A.
+*   4) 6S ESC Active-Braking Regenerative Surge (25.2V -> 34.2V raw spike through 1.2uH harness) clamped < 34.5V by D1 SMBJ28A.
+*   5) U3 LM66200DRLR Ideal-Diode Reverse-Current Blocking (< 1 uA << 50 uA limit across 27C .. 85C).
 
-.param V_NOM_5V = 5.088
+.param V_NOM_BUCK = 5.192
 
 * --- 1. 6S Input Bus + ESC Active-Braking Surge Generator (at t = 18 ms) ---
-V_6S      N_BAT_RAW  0  PULSE(22.2 34.2 18m 5u 15u 120u 100m)
-R_HARNESS N_BAT_RAW  N_HARN  0.08
-L_HARNESS N_HARN     VIN_6S  1.2u
-
-* Input Ceramic Bulk Bank (2x 22uF 35V X5R 1206, effective derated capacitance ~24uF @ 24V, ESR=8m) + Electrolytic/Damping
-C_IN1     VIN_6S     N_CIN1  24u IC=22.2
-R_CIN1    N_CIN1     0       0.015
-* D1: SMBJ28A Unidirectional 600W TVS Diode (BV ~ 31.1V, clamping < 33.5V under harness inductive spike)
-D_TVS     0          VIN_6S  DMOD_SMBJ28A
+V_6S          N_BAT_RAW  0         PULSE(22.2 34.2 18m 5u 15u 120u 100m)
+R_HARNESS     N_BAT_RAW  N_HARN    0.08
+L_HARNESS     N_HARN     VIN_6S    1.2u
+* Input Ceramic Bulk Bank: 3x 10uF 50V X5R 1206 (C13585, ~18uF effective @ 22.2V) + damped input network
+C_IN1         VIN_6S     N_CIN1    18u IC=22.2
+R_CIN1        N_CIN1     0         0.025
+D_TVS         0          VIN_6S    DMOD_SMBJ28A
 .model DMOD_SMBJ28A D(IS=1e-12 N=1.05 RS=0.045 BV=31.2 IBV=10m CJO=450p)
 
-* --- 2. Averaged Closed-Loop Behavioral Model of SCT2450 5A 570kHz Synchronous Buck + LC Output Filter ---
-* R_FB_TOP = 53.6k (1% E96), R_FB_BOT = 10.0k (1%) => V_REG = 0.800 * (1 + 53.6/10.0) = 5.088 V
-* Output bank: 4x 22uF 10V X5R 0805 + 1x 47uF 10V X5R 1206 (~105 uF derated effective capacitance @ 5.09V, 3 mOhm ESR)
-B_SW_AVG  N_SW_AVG   0  V = { min(V(VIN_6S)*0.96, max(0.0, 5.088 + 28.0*(5.088 - V(V5V_SYS)))) }
-R_MOS_HS  N_SW_AVG   N_SW    0.022
-L_BUCK    N_SW       V5V_SYS 4.7u IC=5.088
-R_L_DCR   V5V_SYS    N_COUT  0.004
-C_OUT_5V  N_COUT     0       105u IC=5.088
+* --- 2. Power-Conserving SCT2450STER 5A 556kHz Synchronous Buck (L1 = 4.7uH FXL0630-4R7-M, C167220) ---
+B_IIN_6S      VIN_6S     0         I = { max(0.0, V(N_SW_AVG)*I(L_BUCK) / (0.88 * max(4.5, V(VIN_6S)))) }
+B_SW_AVG      N_SW_AVG   0         V = { min(V(VIN_6S)*0.96, max(0.0, 5.192 + 26.0*(5.192 - V(V5V_BUCK)))) }
+R_MOS_HS      N_SW_AVG   N_SW      0.022
+L_BUCK        N_SW       V5V_BUCK  4.7u IC=5.192
+R_L_DCR       V5V_BUCK   N_COUTB   0.018
+C_OUT_BUCK    N_COUTB    0         75u IC=5.192
 
-* --- 3. USB-C Laptop VBUS (5.00 V) + D2 SS34 Schottky Anti-Backfeed Diode ---
-V_USBC_LAPTOP  USBC_VBUS  0  DC 5.00
-R_USBC_CABLE   USBC_VBUS  N_USBC_PAD 0.15
-D_OR_SCHOTTKY  N_USBC_PAD V5V_SYS DMOD_SS34
-.model DMOD_SS34 D(IS=2.5e-7 N=1.06 RS=0.042 BV=40 IBV=100u CJO=180p)
+* Peripheral loads directly on +5V_BUCK (BL-M8812EU2 1.80A + UM980 0.18A = 1.98A peak, 0.39A idle)
+I_LOAD_PERIPH V5V_BUCK   0         PULSE(0.39 1.98 2m 4u 4u 14m 50m)
 
-* --- 4. Simultaneous Worst-Case Step Load on +5V_SYS (t = 2 ms .. 17 ms: 0.85 A idle -> 4.32 A full RF+SoC burst) ---
-I_LOAD_5V  V5V_SYS   0  PULSE(0.85 4.32 2m 4u 4u 14m 50m)
+* --- 3. U3: LM66200DRLR Dual Ideal Diode Power Mux (41 mOhm RON, < 1 uA reverse block) + Laptop USB-C ---
+V_USBC_LAPTOP USBC_VBUS  0         DC 5.00
+R_USBC_CABLE  USBC_VBUS  N_USBC_P  0.10
+* Ideal-diode Ch1 (+5V_BUCK -> +5V_SYS, 41 mOhm when V5V_BUCK >= N_USBC_P, 10 MOhm reverse block)
+B_MUX_CH1     V5V_BUCK   V5V_MUX   I = { V(V5V_BUCK, V5V_MUX) / ternary_fcn(V(V5V_BUCK) >= V(N_USBC_P) - 0.01, 0.041, 1.0e7) }
+* Ideal-diode Ch2 (USBC_VBUS -> +5V_SYS, 41 mOhm when N_USBC_P > V5V_BUCK + 0.01, 10 MOhm reverse block -> 0.02 uA @ 85C)
+B_MUX_CH2     N_USBC_P   V5V_MUX   I = { V(N_USBC_P, V5V_MUX) / ternary_fcn(V(N_USBC_P) > V(V5V_BUCK) + 0.01, 0.041, 1.0e7) }
+C_OUT_SYS     V5V_MUX    0         66u IC=5.15
+* 1oz B.Cu wide +5V_SYS trace + 4x parallel vias to JP1 VBUS (~12 mOhm)
+R_PCB_SYS     V5V_MUX    V5V_SYS   0.012
+I_LOAD_CM5    V5V_SYS    0         PULSE(0.45 2.10 2m 4u 4u 14m 50m)
 
-* --- 5. Bench-Cable Worst-Case Subcircuit (0.45 ohm skinny bench PSU lead at 18.0 V depleted 6S) ---
-V_BENCH_18V   N_B18      0  DC 18.0
+* --- 4. Bench-Cable Worst-Case Subcircuit (18.0V Depleted 6S through 0.45-ohm Skinny Bench Cord, Power-Conserving!) ---
+V_BENCH_18V   N_B18      0         DC 18.0
 R_SKINNY_CORD N_B18      VIN_BENCH 0.45
-C_IN_BENCH    VIN_BENCH  0  24u IC=17.6
-B_SW_BENCH    N_SWB      0  V = { min(V(VIN_BENCH)*0.96, max(0.0, 5.088 + 28.0*(5.088 - V(V5V_BENCH)))) }
-R_MOS_B       N_SWB      N_SWB2 0.022
-L_BUCK_B      N_SWB2     V5V_BENCH 4.7u IC=5.088
-C_OUT_B       V5V_BENCH  0  105u IC=5.088
-I_LOAD_BENCH  V5V_BENCH  0  PULSE(0.85 4.32 2m 4u 4u 14m 50m)
+C_IN_BENCH    VIN_BENCH  0         18u IC=17.4
+B_IIN_BENCH   VIN_BENCH  0         I = { max(0.0, V(N_SWB)*I(L_BUCK_B) / (0.88 * max(4.5, V(VIN_BENCH)))) }
+B_SW_BENCH    N_SWB      0         V = { min(V(VIN_BENCH)*0.96, max(0.0, 5.192 + 26.0*(5.192 - V(V5V_BB)))) }
+R_MOS_B       N_SWB      N_SWB2    0.022
+L_BUCK_B      N_SWB2     V5V_BB    4.7u IC=5.192
+C_OUT_B       V5V_BB     0         110u IC=5.192
+I_LOAD_BP     V5V_BB     0         PULSE(0.39 1.98 2m 4u 4u 14m 50m)
+R_MUX_B       V5V_BB     V5V_BMUX  0.041
+R_PCB_B       V5V_BMUX   V5V_BENCH 0.012
+I_LOAD_BCM5   V5V_BENCH  0         PULSE(0.61 2.34 2m 4u 4u 14m 50m)
 
-* --- 6. U2: LP5907MFX-3.3 Ultra-Low-Noise Sensor LDO (+3V3_SENS feeding ICM-42688-P + AR0234CS) ---
-B_LDO_3V3     N_LDO_INT  0  V = { min(max(0.0, V(V5V_SYS) - 0.12), 3.300 + 40.0*(3.300 - V(V3V3_SENS))) }
+* --- 5. USB-C Bench-Only MASKROM Flashing Subcircuit (V_6S = 0V, V_USBC = 4.95V -> U3 Ch2 41mOhm -> CM5 + U2 only) ---
+V_USBC_BENCH  N_UB       0         DC 4.95
+R_UB_CABLE    N_UB       N_UB_PAD  0.10
+R_UB_MUX2     N_UB_PAD   V5V_UBM   0.041
+C_UB_SYS      V5V_UBM    0         66u IC=4.85
+R_UB_PCB      V5V_UBM    V5V_FLASH 0.012
+I_UB_FLASH    V5V_FLASH  0         PULSE(0.55 1.24 2m 10u 10u 10m 30m)
+
+* --- 6. U2: LP5907MFX-3.3 Ultra-Low-Noise Sensor LDO (+3V3_SENS, Power-Conserving Input Draw from +5V_SYS) ---
+B_IIN_LDO     V5V_MUX    0         I = { max(0.0, -I(B_LDO_3V3)) }
+B_LDO_3V3     N_LDO_INT  0         V = { min(max(0.0, V(V5V_SYS) - 0.12), 3.300 + 40.0*(3.300 - V(V3V3_SENS))) }
 R_LDO_OUT     N_LDO_INT  V3V3_SENS 0.035
-C_LDO_OUT     V3V3_SENS  0  10u IC=3.30
-I_LOAD_SENS   V3V3_SENS  0  PULSE(0.10 0.22 3m 2u 2u 10m 50m)
+C_LDO_OUT     V3V3_SENS  0         10u IC=3.30
+I_LOAD_SENS   V3V3_SENS  0         PULSE(0.10 0.22 3m 2u 2u 10m 50m)
 
 .tran 10u 22m UIC
 
-.meas tran v5v_min       MIN V(V5V_SYS)   FROM=0.5m TO=21.5m
-.meas tran v5v_max       MAX V(V5V_SYS)   FROM=0.5m TO=21.5m
-.meas tran v5v_bench_min MIN V(V5V_BENCH) FROM=0.5m TO=21.5m
-.meas tran vin_surge_max MAX V(VIN_6S)    FROM=17.5m TO=20.0m
-.meas tran v3v3_min      MIN V(V3V3_SENS) FROM=0.5m TO=21.5m
-.meas tran v3v3_max      MAX V(V3V3_SENS) FROM=0.5m TO=21.5m
+.meas tran v5v_min            MIN V(V5V_SYS)       FROM=0.5m TO=21.5m
+.meas tran v5v_max            MAX V(V5V_SYS)       FROM=0.5m TO=21.5m
+.meas tran v5v_bench_min      MIN V(V5V_BENCH)     FROM=0.5m TO=21.5m
+.meas tran v5v_flash_min      MIN V(V5V_FLASH)     FROM=0.5m TO=21.5m
+.meas tran i_usbc_flash_min   MIN I(V_USBC_BENCH)  FROM=0.5m TO=21.5m
+.meas tran vin_surge_max      MAX V(VIN_6S)        FROM=17.5m TO=20.0m
+.meas tran v3v3_min           MIN V(V3V3_SENS)     FROM=0.5m TO=21.5m
+.meas tran v3v3_max           MAX V(V3V3_SENS)     FROM=0.5m TO=21.5m
 .meas tran i_usbc_backfeed_max MAX I(V_USBC_LAPTOP) FROM=0.5m TO=21.5m
+.meas tran i_bench_vsrc_min   MIN I(V_BENCH_18V)   FROM=3.0m TO=15.0m
+.meas tran i_6s_vsrc_min      MIN I(V_6S)          FROM=3.0m TO=15.0m
 
 .end

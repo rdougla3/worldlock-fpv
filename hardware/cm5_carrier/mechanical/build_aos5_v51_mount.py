@@ -295,16 +295,25 @@ def build_all_and_audit() -> Tuple[Compound, Dict[str, object]]:
     # Solid 1: Mezzanine Saddle (z = 0.0..9.60)
     saddle_asm = saddle
 
-    # Solid 2: Minimalistic Carrier PCB (58.0 x 42.0 x 1.60 mm at z = 9.60..11.20)
+    # Solid 2+: Minimalistic Carrier PCB + Populated 3D SMD Components (imported from CARRIER_STEP if present!)
     z_carrier_bot = SADDLE_CARRIER_Z_MM
     z_carrier_top = z_carrier_bot + CARRIER_THICK_MM
-    with BuildPart() as bp_pcb:
-        with BuildSketch(Plane.XY.offset(z_carrier_bot)):
-            RectangleRounded(CARRIER_LEN_MM, CARRIER_WID_MM, 2.0)
-            with Locations(cm5_pts):
-                Circle(radius=1.35, mode=Mode.SUBTRACT)
-        extrude(amount=CARRIER_THICK_MM)
-    carrier_pcb_solid = bp_pcb.part
+    populated_pcb_solids: List[Tuple[str, object]] = []
+    if CARRIER_STEP.exists():
+        imported_pcb = Pos(0.0, 0.0, z_carrier_bot) * import_step(str(CARRIER_STEP))
+        sub_solids = list(imported_pcb.solids())
+        if len(sub_solids) > 1:
+            for idx_s, s_part in enumerate(sub_solids):
+                lbl = "opi_cm5_minimal_carrier_fr4" if idx_s == 0 else f"carrier_smd_part_{idx_s}"
+                populated_pcb_solids.append((lbl, s_part))
+    if not populated_pcb_solids:
+        with BuildPart() as bp_pcb:
+            with BuildSketch(Plane.XY.offset(z_carrier_bot)):
+                RectangleRounded(CARRIER_LEN_MM, CARRIER_WID_MM, 2.0)
+                with Locations(cm5_pts):
+                    Circle(radius=1.35, mode=Mode.SUBTRACT)
+            extrude(amount=CARRIER_THICK_MM)
+        populated_pcb_solids.append(("opi_cm5_minimal_carrier_pcb", bp_pcb.part))
 
     # Solids 3..6: 4x 3.0 mm M2.5 Nylon Spacers (matching DF40HC(3.0) 3.0 mm mated stack height, z = 11.20..14.20)
     z_cm5_bot = z_carrier_top + DF40_STACK_HEIGHT_MM
@@ -339,7 +348,7 @@ def build_all_and_audit() -> Tuple[Compound, Dict[str, object]]:
     asm_solids = [
         ("aos5_v51_top_plate", aos5_top_plate),
         ("aos5_v51_cm5_mezzanine_saddle", saddle_asm),
-        ("opi_cm5_minimal_carrier_pcb", carrier_pcb_solid),
+        *populated_pcb_solids,
         ("m25_3mm_spacer_1", spacers[0]),
         ("m25_3mm_spacer_2", spacers[1]),
         ("m25_3mm_spacer_3", spacers[2]),
@@ -393,20 +402,21 @@ def build_all_and_audit() -> Tuple[Compound, Dict[str, object]]:
         if float((roof_asm & drv_m25).volume) > 1e-3:
             driver_clear = False
 
-    # 4. Perimeter Connector & Under-Carrier B.Cu Component Keep-Out Corridors (J_CAM, J_IMU, J_WFB, J_RTK, J_USBC, SW1, J_FC, J_DBG)
+    # 4. Perimeter Connector & Under-Carrier B.Cu Component Keep-Out Corridors (Rev 0.2 layout:
+    #    MCAD X = KiCad_X - 100, MCAD Y = 100 - KiCad_Y)
     keepout_boxes = [
-        # Under-carrier central B.Cu component envelope (L1 4.0mm inductor, U1 buck, caps: X in [-17, +17], Y in [-12, +12], Z in [4.2, 9.55])
-        Pos(0.0, 0.0, 6.85) * Box(34.0, 24.0, 5.3),
-        # +X Nose: J_CAM 22P FPC ribbon & J_IMU 6P JST-GH cable exit corridor
-        Pos(31.0, 0.0, 7.0) * Box(12.0, 23.0, 4.8),
+        # Under-carrier central B.Cu component envelope (L1 inductor, U1 buck, U2/U3, caps)
+        Pos(0.0, 0.0, 6.85) * Box(34.0, 22.0, 5.3),
+        # +X Nose: J_CAM 22P Arducam CSI0 FPC ribbon exit corridor (centered at Y = 0)
+        Pos(31.0, 0.0, 7.6) * Box(12.0, 18.0, 3.6),
         # -X Tail: J_WFB 4P JST-GH, J_RTK 6P JST-GH & 6S VBAT wire exit corridor
-        Pos(-31.0, 0.0, 7.0) * Box(12.0, 23.0, 4.8),
-        # -Y North: J_USBC Type-C body + external plug shroud & SW1 MASKROM button finger access
-        Pos(-15.5, -17.1, 7.8) * Box(9.1, 7.4, 3.4),
-        Pos(-15.5, -24.5, 6.8) * Box(11.5, 8.0, 5.0),
-        Pos(8.5, -22.0, 7.0) * Box(14.0, 12.0, 4.8),
-        # +Y South: J_FC 6P JST-GH & J_DBG 3P JST-GH cable exit corridor
-        Pos(0.0, +23.0, 7.0) * Box(28.0, 12.0, 4.8),
+        Pos(-31.0, 0.0, 7.2) * Box(12.0, 23.0, 4.4),
+        # +Y North (KiCad -Y): J_USBC Type-C body + external plug shroud & SW1 MASKROM button finger access
+        Pos(-14.2, +17.5, 7.8) * Box(9.1, 7.4, 3.4),
+        Pos(-14.2, +24.5, 7.0) * Box(11.5, 8.0, 4.8),
+        Pos(+11.4, +21.5, 7.4) * Box(10.0, 10.0, 4.0),
+        # -Y South (KiCad +Y): J_FC 6P (-9.8), J_DBG 3P (+0.6), & J_IMU 8P (+12.2) JST-GH cable exit corridor
+        Pos(+1.2, -23.0, 7.2) * Box(36.0, 12.0, 4.4),
     ]
     keepouts_ok = True
     for kb in keepout_boxes:

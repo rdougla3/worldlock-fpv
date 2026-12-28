@@ -1,27 +1,42 @@
+Using SPARSE 1.3 as Direct Linear Solver
 
 Note: No compatibility mode selected!
 
 
-Circuit: * worldlock fpv radxa cm5 (rk3588s2) carrier power-stage verification deck
+Circuit: * worldlock fpv (ar_fpv) — orange pi cm5 minimalistic carrier power stage verification (rev 0.2)
 
 Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
 
-Using SPARSE 1.3 as Direct Linear Solver
 Using transient initial conditions
 
-No. of Data Rows : 10228
+No. of Data Rows : 2714
 
   Measurements for Transient Analysis
 
-v5_steady_avg       =  5.021395e+00 from=  4.000000e-04 to=  5.800329e-04
-v5_steady_pp        =  1.232059e-02 from=  4.000000e-04 to=  5.800000e-04
-v5_burst_min        =  4.856275e+00 at=  6.226216e-04
-v5_burst_max        =  5.196903e+00 at=  1.221396e-03
-vimu_avg            =  3.300000e+00 from=  4.000000e-04 to=  1.550053e-03
-vimu_burst_pp       =  7.594939e-07 from=  5.500000e-04 to=  1.500000e-03
-vsurge_clamp_max    =  3.327993e+01 at=  3.225342e-04
-i_usb_backfeed      =  2.714310e-14 from=  4.000000e-04 to=  1.500091e-03
-v_bench_usbc        =  4.632252e+00 from=  5.000000e-04 to=  1.500091e-03
+v5v_min             =  5.004086e+00 at=  2.011210e-03
+v5v_max             =  5.230387e+00 at=  1.601464e-02
+v5v_bench_min       =  4.940093e+00 at=  2.010000e-03
+v5v_flash_min       =  4.760280e+00 at=  2.434608e-03
+i_usbc_flash_min    =  -1.240000e+00 at=  2.434608e-03
+vin_surge_max       =  3.298877e+01 at=  1.801232e-02
+v3v3_min            =  3.299812e+00 at=  3.002480e-03
+v3v3_max            =  3.299915e+00 at=  1.300760e-02
+i_usbc_backfeed_max =  2.357868e-08 at=  1.601464e-02
+i_bench_vsrc_min    =  -1.641758e+00 at=  3.057398e-03
+i_6s_vsrc_min       =  -1.204079e+00 at=  3.019359e-03
 
-Warning from checkvalid: vector v5_steady_avg is not available or has zero length.
-ngspice-42 done
+
+Total analysis time (seconds) = 0.023
+
+Total elapsed time (seconds) = 0.024 
+
+Total DRAM available = 96395.852 MB.
+DRAM currently available = 65858.199 MB.
+Maximum ngspice program size =   21.762 MB.
+Current ngspice program size =   13.941 MB.
+
+Shared ngspice pages =   11.637 MB.
+Text (code) pages =    6.156 MB.
+Stack = 0 bytes.
+Library pages =    2.504 MB.
+

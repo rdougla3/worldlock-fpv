@@ -48,28 +48,33 @@ Dry-Fit Checks with `aos5_v51_test_coupon_print.stl`:
 3. STEP 0c — PRE-SOM MULTIMETER GATE (BEFORE INSTALLING ORANGE PI CM5!)
 --------------------------------------------------------------------------------
   [ ] Check 1: Resistance J_VBAT(+) to GND > 50 kOhm (no solder short).
-  [ ] Check 2: Resistance +5V_SYS (C7+) to GND > 10 kOhm.
+  [ ] Check 2: Resistance +5V_BUCK (C7+) and +5V_SYS (C5+) to GND > 10 kOhm.
   [ ] Check 3: Power J_VBAT from 20V current-limited bench PSU (0.3A limit)
-               WITH NO CM5 PLUGGED IN -> confirm +5V_SYS = 5.09V +- 0.08V and
-               +3V3_SENS (C9+) = 3.30V +- 0.04V.
-  [ ] Check 4: Confirm D2 (SS34) blocks +5V_SYS from backfeeding J_USBC VBUS
-               pin (< 0.05V on J_USBC VBUS when powered from J_VBAT alone).
+               WITH NO CM5 PLUGGED IN -> confirm +5V_BUCK = 5.19V +- 0.08V,
+               +5V_SYS = 5.16V +- 0.08V, and +3V3_SENS (C9+) = 3.30V +- 0.04V.
+  [ ] Check 4: Confirm U3 (LM66200DRLR Dual Ideal Diode Mux) blocks +5V_BUCK
+               from backfeeding J_USBC VBUS (< 0.02V on J_USBC VBUS when
+               powered from J_VBAT alone) and isolates J_WFB/J_RTK when powered
+               solely from USB-C during bench MASKROM eMMC flashing.
 
 4. STEP 0d — 4-STEP MECHANICAL ASSEMBLY ON AOS 5 V5.1 (`1` Frame Screw Size!)
 --------------------------------------------------------------------------------
   - Step 1: Bolt `mezzanine_saddle` to the AOS 5 V5.1 top carbon plate using
             4x M3x12 mm socket-head cap screws (Ø8 mm hex driver drops straight
             into the 4 recessed counterbores).
-  - Step 2: Seat the 58x42 mm carrier PCB (`NOSE +X ->` facing forward toward
+  - Step 2: Seat the 58x42 mm carrier PCB (`CAM CSI0` nose facing forward toward
             the AOS 5 V5.1 CNC aluminum camera cage) onto the 4 corner posts,
             place the 4x 3.0 mm M2.5 nylon spacers over `MH1..MH4`, and press
             the Orange Pi CM5 evenly onto `JP1`, `JP2`, `JP3`.
   - Step 3: Stick the 6 mm low-profile aluminum heatsink onto the RK3588S SoC,
             flip `roof_guard` over the CM5, and secure all 4 corners with 4x
-            M2.5x22 mm screws (snug plastic-thread torque only — never strip!).
+            M2.5x26 mm screws (20.0 mm through-stack + 6.0 mm saddle thread
+            engagement; snug plastic-thread torque only — never strip!).
   - Step 4: Plug locking harnesses into the 360-degree side perimeter:
-            * Nose (+X) : `J_CAM` (22P 0.5mm FPC to AR0234CS) + `J_IMU` (6P GH)
-            * South (+Y): `J_FC` (6P GH to Kakute H743) + `J_DBG` (3P GH UART2)
+            * Nose (+X) : `J_CAM` (22P 0.5mm Arducam AR0234 CSI0 FPC; external
+                          FSIN/GND pad on camera PCB ties to `J_IMU` FSYNC/GND)
+            * South (+Y): `J_FC` (6P GH to Kakute H743, Pin 1 NC) + `J_DBG`
+                          (3P GH UART2) + `J_IMU` (8P GH SPI0 + FSYNC + DRDY)
             * Tail (-X) : `J_WFB` (4P GH to lower-deck BL-M8812EU2) + `J_RTK`
                           (6P GH to UM980) + `J_VBAT` (6S XT30/FC VBAT pigtail)
             * North (-Y): `J_USBC` + `SW1` (accessible for bench MASKROM/ADB)

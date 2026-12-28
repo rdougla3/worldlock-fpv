@@ -1,6 +1,6 @@
 (footprint "MountingHole_2.7mm_M2.5"
   (layer "F.Cu")
-  (tedit 6b3168e9)
+  (tedit 6b31893f)
   (attr through_hole exclude_from_pos_files exclude_from_bom)
   (pad "1" np_thru_hole circle (at 0 0 0.0) (size 2.7 2.7) (drill 2.7) (layers *.Cu *.Mask))
 )
