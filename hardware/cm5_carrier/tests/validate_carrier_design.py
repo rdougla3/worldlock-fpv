@@ -397,15 +397,18 @@ def validate_gates_2_3_4_pcb(rep: ValidationReport) -> None:
         f"det(R)={det_r:+.6f} (no mirror!), max error across all 300 DF40 pads vs Xunlong DXF = {max_pad_err_mm:.4f} mm",
     )
 
-    # Gate 4A: Copper Layer Count == 4 & Power-Rail Ampacity
+    # Gate 4A: Copper Layer Count == 4, Power-Rail Ampacity, & Standard JLCPCB >= 0.30mm Drill / >= 0.45mm Via Pad Rule
     cu_layers = [l.name for l in board.layers if l.name.endswith(".Cu")]
     pwr_net_ids = {n.number for n in board.nets if n.name in ("+VBAT_6S", "+5V_SYS", "SW_BUCK")}
     pwr_tracks = [t for t in board.traceItems if hasattr(t, "width") and getattr(t, "net", -1) in pwr_net_ids]
     min_pwr_w = min((t.width for t in pwr_tracks), default=0.0)
+    all_vias = [t for t in board.traceItems if hasattr(t, "drill") and hasattr(t, "size")]
+    min_via_drill = min((v.drill for v in all_vias), default=0.0)
+    min_via_pad = min((v.size for v in all_vias), default=0.0)
     rep.check(
         "Gate4.4layer_stackup_and_power_ampacity",
-        len(cu_layers) == 4 and min_pwr_w >= 0.75,
-        f"Copper layers={cu_layers}, min high-current power trace width={min_pwr_w:.2f} mm (>= 0.75 mm)",
+        len(cu_layers) == 4 and min_pwr_w >= 0.75 and min_via_drill >= 0.299 and min_via_pad >= 0.449,
+        f"Copper layers={cu_layers}, min power trace={min_pwr_w:.2f}mm (>=0.75), min via drill={min_via_drill:.2f}mm (>=0.30), min via pad={min_via_pad:.2f}mm (>=0.45)",
     )
 
     # Gate 4B: Native KiCad DRC Zero-Violation Audit (`kicad-cli pcb drc` on KiCad 8+, or native C++ `pcbnew.WriteDRCReport` on KiCad 7.x)
@@ -526,12 +529,19 @@ def validate_gate6_jlcpcb_packet(rep: ValidationReport) -> None:
 
     with zipfile.ZipFile(gerber_zip) as zf:
         znames = zf.namelist()
+        drl_tools: List[float] = []
+        for zn in znames:
+            if zn.endswith(".drl"):
+                txt = zf.read(zn).decode("utf-8", errors="ignore")
+                for m_drl in re.finditer(r"^T\d+C([0-9.]+)", txt, flags=re.MULTILINE):
+                    drl_tools.append(float(m_drl.group(1)))
     required_layers = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu", "F_Mask", "B_Mask", "F_Paste", "F_Silkscreen", "Edge_Cuts", ".drl"]
     missing_layers = [tok for tok in required_layers if not any(tok in n for n in znames)]
+    min_excellon_drl = min(drl_tools) if drl_tools else 0.0
     rep.check(
         "Gate6.gerber_and_excellon_zip_complete",
-        len(missing_layers) == 0,
-        f"{len(znames)} files in gerbers_jlcpcb.zip" if not missing_layers else f"Missing {missing_layers}",
+        len(missing_layers) == 0 and min_excellon_drl >= 0.299,
+        f"{len(znames)} files in gerbers_jlcpcb.zip, min Excellon drill={min_excellon_drl:.3f}mm (>=0.300mm)" if not missing_layers else f"Missing {missing_layers}",
     )
 
     with bom_csv.open() as f:

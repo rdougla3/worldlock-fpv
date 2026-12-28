@@ -32,8 +32,8 @@
   - `Prepreg 7628` (`0.2104 mm`)
   - `L4 (B.Cu)` `0.035 mm` — `5V/5A` `6S` Buck, `3.3V` Sensor LDO, `JST-GH` / `22P FPC` / `USB-C` connectors + GND pour
 - **Surface Finish:** **`ENIG` (`Immersion Gold`, `1U"` )** — *Strongly recommended over HASL for `0.40 mm`-pitch `3 × 100-pin` Hirose `DF40` coplanarity and zero solder bridging.*
-- **Via Covering:** `Tenting Vias` (or `Epoxy Filled & Capped` if selected with ENIG)
-- **Min Via Hole Size / Diameter:** `0.20 mm / 0.36 mm` (Standard 4-layer capability — zero extra microvia surcharge)
+- **Via Covering:** **`Plugged` (`Epoxy Filled & Capped` / `Solder Mask Plugged` — included as free upgrade on 4-layer ENIG)**
+- **Min Via Hole Size / Diameter:** **`0.3mm/(0.4/0.45mm)`** (Standard \$0-surcharge 4-layer tier — all vias use `0.30 mm` drills with `0.45–0.54 mm` pads!)
 - **Remove Order Number:** `Specify a location` (or `Yes`)
 
 ---

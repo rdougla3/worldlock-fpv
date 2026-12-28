@@ -137,14 +137,14 @@ class GridRouter3Layer:
             blocked[li] |= edge_mask
         via_blk |= edge_mask
 
-        # Hole-to- copper & hole-to-hole keepouts (>= 0.27 mm drill clearance!)
+        # Hole-to-copper & hole-to-hole keepouts (JLCPCB >= 0.25 mm via drill-to-drill, >= 0.18 mm drill-to-copper!)
         for hnet, hx, hy, hdr in self.holes:
-            # Never place a new via on ANY existing hole (even same-net -> prevents holes_co_located!)
+            # Never place a new via on ANY existing hole (even same-net -> prevents holes_co_located / hole_near_hole!)
             d_sq = (self.gx - hx) ** 2 + (self.gy - hy) ** 2
-            min_h2h = hdr + via_drill_r + 0.28
+            min_h2h = hdr + via_drill_r + 0.27
             via_blk |= d_sq < (min_h2h ** 2)
             if hnet != net_name:
-                min_h2c = hdr + trace_r + 0.28
+                min_h2c = hdr + trace_r + 0.20
                 m = d_sq < (min_h2c ** 2)
                 for li in range(3):
                     blocked[li] |= m
@@ -211,8 +211,8 @@ class GridRouter3Layer:
         net_name: str,
         terminals: List[Tuple[str, float, float]],
         width: float,
-        via_size: float = 0.42,
-        via_drill: float = 0.20,
+        via_size: float = 0.45,
+        via_drill: float = 0.30,
         halo_cost: Optional[np.ndarray] = None,
     ) -> Tuple[List[Tuple[str, Tuple[float, float], Tuple[float, float]]], List[Tuple[float, float]]]:
         """Routes a multi-terminal net cleanly using iterative A* Steiner tree growth."""
@@ -221,7 +221,7 @@ class GridRouter3Layer:
         trace_r = 0.5 * width
         via_r = 0.5 * via_size
         via_dr = 0.5 * via_drill
-        blocked, via_blk = self._build_blocked_masks(net_name, trace_r, via_r, via_dr, clearance=0.18)
+        blocked, via_blk = self._build_blocked_masks(net_name, trace_r, via_r, via_dr, clearance=0.16)
         layer_to_idx = {l: i for i, l in enumerate(self.LAYERS)}
         if halo_cost is None:
             halo_cost = np.zeros((3, self.nx, self.ny), dtype=np.float64)
@@ -352,7 +352,7 @@ class GridRouter3Layer:
                     self.add_via_obs(net_name, wpt[0], wpt[1], via_r, via_dr)
                     # Block intra-net co-located or near-hole vias on subsequent Steiner branches!
                     d_new = (self.gx - wpt[0]) ** 2 + (self.gy - wpt[1]) ** 2
-                    via_blk |= d_new < ((2.0 * via_dr + 0.30) ** 2)
+                    via_blk |= d_new < ((2.0 * via_dr + 0.28) ** 2)
                     run_layer = nli
                     run_pts = [wpt]
                 else:
@@ -635,7 +635,7 @@ class CarrierPcbBuilder:
                 Segment(start=Position(round(p0[0], 4), round(p0[1], 4)), end=Position(round(p1[0], 4), round(p1[1], 4)), width=width, layer=lyr, locked=False, net=self.net(net_name).number, tstamp=uid())
             )
 
-    def add_via(self, x: float, y: float, net_name: str, size: float = 0.42, drill: float = 0.20) -> None:
+    def add_via(self, x: float, y: float, net_name: str, size: float = 0.45, drill: float = 0.30) -> None:
         self.board.traceItems.append(
             Via(type=None, locked=False, position=Position(round(x, 4), round(y, 4)), size=size, drill=drill, layers=["F.Cu", "B.Cu"], net=self.net(net_name).number, tstamp=uid())
         )
@@ -897,9 +897,29 @@ def build_board() -> None:
     # Step 4A: Deterministic Pre-Escapes for fine-pitch (0.40 mm DF40 & 0.50 mm FPC/USBC) pads!
     # Note: F.Cu GND pads on JP1/JP2/JP3 connect directly to GND_ZONE_F.Cu (stitched to In1.Cu/B.Cu by 25+ GND vias)
     # so they never build via cages around adjacent 0.40 mm MIPI/SPI signal pins!
+    # Tie all DF40 GND pads on JP1, JP2, JP3 together along each connector's empty 1.76 mm internal center aisle!
+    # (0.75 mm clear of opposing pads, zero outer signal-channel vias consumed, zero isolated F.Cu GND zone pockets!)
+    for jp_ref, mp in [("JP1", jp1_map), ("JP2", jp2_map), ("JP3", jp3_map)]:
+        gnd_xys = [b.xun_pad_xy(jp_ref, p) for p, n in mp.items() if n == "GND"]
+        fp_jp = b.footprints[jp_ref]
+        cx_jp, cy_jp = fp_jp.position.X, fp_jp.position.Y
+        if jp_ref in ("JP1", "JP2"):
+            gx_min, gx_max = min(pt[0] for pt in gnd_xys), max(pt[0] for pt in gnd_xys)
+            b.add_seg("F.Cu", (gx_min, cy_jp), (gx_max, cy_jp), 0.24, "GND")
+            router.add_seg("F.Cu", "GND", gx_min, cy_jp, gx_max, cy_jp, 0.12)
+            for gx, gy in gnd_xys:
+                b.add_seg("F.Cu", (gx, gy), (gx, cy_jp), 0.15, "GND")
+                router.add_seg("F.Cu", "GND", gx, gy, gx, cy_jp, 0.075)
+        else:
+            gy_min, gy_max = min(pt[1] for pt in gnd_xys), max(pt[1] for pt in gnd_xys)
+            b.add_seg("F.Cu", (cx_jp, gy_min), (cx_jp, gy_max), 0.24, "GND")
+            router.add_seg("F.Cu", "GND", cx_jp, gy_min, cx_jp, gy_max, 0.12)
+            for gx, gy in gnd_xys:
+                b.add_seg("F.Cu", (gx, gy), (cx_jp, gy), 0.15, "GND")
+                router.add_seg("F.Cu", "GND", gx, gy, cx_jp, gy, 0.075)
+
     for jp_ref, mp in [("JP1", jp1_map), ("JP2", jp2_map), ("JP3", jp3_map)]:
         for xpin, nname in sorted(mp.items()):
-            # Also drop an F.Cu->In1.Cu GND escape via on JP1-33 (pinched between SPI0_CLK_3V3 & CAM_IMU_FSYNC!)
             if not nname or (nname == "GND" and not (jp_ref == "JP1" and xpin == 33)):
                 continue
             sx, sy = b.xun_pad_xy(jp_ref, xpin)
@@ -907,7 +927,7 @@ def build_board() -> None:
                 # Handled below via twin 0.85 mm bars centered on pins 79 & 85 (0.275 mm clear of adjacent pins 75 & 89!)
                 continue
             # 3-tier stagger (0.75 / 1.25 / 1.75 mm on JP1/JP2; 2-tier 0.75 / 1.25 mm on JP3)
-            # 0.13 mm stub + 0.36/0.20 mm via gives 0.400 - 0.065 - 0.180 = 0.155 mm (> 0.15 mm!) adjacent clearance!
+            # 0.11 mm stub + 0.45/0.30 mm standard JLCPCB via gives 0.400 - 0.055 - 0.225 = 0.120 mm (> 0.09 mm 4L spec!)
             col = (xpin - 1) // 2
             if jp_ref in ("JP1", "JP2"):
                 d_stub = (0.75, 1.25, 1.75)[col % 3]
@@ -917,10 +937,10 @@ def build_board() -> None:
                 d_stub = (0.75, 1.25)[col % 2]
                 dir_x = -1.0 if (xpin % 2 == 1) else +1.0
                 vx, vy = round(sx + dir_x * d_stub, 4), sy
-            b.add_seg("F.Cu", (sx, sy), (vx, vy), 0.13, nname)
-            router.add_seg("F.Cu", nname, sx, sy, vx, vy, 0.065)
-            b.add_via(vx, vy, nname, size=0.36, drill=0.20)
-            router.add_via_obs(nname, vx, vy, 0.18, 0.10)
+            b.add_seg("F.Cu", (sx, sy), (vx, vy), 0.11, nname)
+            router.add_seg("F.Cu", nname, sx, sy, vx, vy, 0.055)
+            b.add_via(vx, vy, nname, size=0.45, drill=0.30)
+            router.add_via_obs(nname, vx, vy, 0.225, 0.15)
             if nname != "GND":
                 net_terminals[nname].append(("VIA", vx, vy))
 
@@ -933,11 +953,11 @@ def build_board() -> None:
     b.add_seg("F.Cu", (x79, 119.50), (x85, 119.50), 0.85, "+5V_SYS")
     router.add_seg("F.Cu", "+5V_SYS", x79, 119.50, x85, 119.50, 0.425)
     pvx_5v = round(0.5 * (x79 + x85), 4)
-    b.add_via(pvx_5v, 119.50, "+5V_SYS", size=0.52, drill=0.26)
-    router.add_via_obs("+5V_SYS", pvx_5v, 119.50, 0.26, 0.13)
+    b.add_via(pvx_5v, 119.50, "+5V_SYS", size=0.54, drill=0.30)
+    router.add_via_obs("+5V_SYS", pvx_5v, 119.50, 0.27, 0.15)
     net_terminals["+5V_SYS"].append(("VIA", pvx_5v, 119.50))
 
-    # Pre-escape J_CAM (0.50 mm pitch on B.Cu at X=123.65): GND pins fan right to X=127.60; signals fan left staggered to X=122.40 / 121.60 + via!
+    # Pre-escape J_CAM (0.50 mm pitch on B.Cu at X=123.65): GND pins fan right to X=127.60; signals fan left staggered to X=122.40 / 121.60 / 120.80 + 0.45/0.30 via!
     fp_cam = b.footprints["J_CAM"]
     for pad in fp_cam.pads:
         nname = pad.net.name if pad.net else ""
@@ -948,14 +968,14 @@ def build_board() -> None:
         if nname == "GND":
             b.add_seg("B.Cu", (px, py), (127.60, py), 0.18, "GND")
             router.add_seg("B.Cu", "GND", px, py, 127.60, py, 0.09)
-            b.add_via(127.60, py, "GND", size=0.40, drill=0.20)
-            router.add_via_obs("GND", 127.60, py, 0.20, 0.10)
+            b.add_via(127.60, py, "GND", size=0.45, drill=0.30)
+            router.add_via_obs("GND", 127.60, py, 0.225, 0.15)
         else:
             tx = (122.40, 121.60, 120.80)[pidx % 3]
             b.add_seg("B.Cu", (px, py), (tx, py), 0.15, nname)
             router.add_seg("B.Cu", nname, px, py, tx, py, 0.075)
-            b.add_via(tx, py, nname, size=0.38, drill=0.20)
-            router.add_via_obs(nname, tx, py, 0.19, 0.10)
+            b.add_via(tx, py, nname, size=0.45, drill=0.30)
+            router.add_via_obs(nname, tx, py, 0.225, 0.15)
             net_terminals[nname].append(("VIA", tx, py))
 
     # Pre-escape J_USBC (0.50 mm pitch on B.Cu at X=84.5, Y=86.945):
@@ -983,17 +1003,17 @@ def build_board() -> None:
         b.add_seg("B.Cu", (px, py), (tx, ty), w_stub, nname)
         router.add_seg("B.Cu", nname, px, py, tx, ty, 0.5 * w_stub)
         if nname == "GND":
-            b.add_via(tx, ty, "GND", size=0.40, drill=0.20)
-            router.add_via_obs("GND", tx, ty, 0.20, 0.10)
+            b.add_via(tx, ty, "GND", size=0.45, drill=0.30)
+            router.add_via_obs("GND", tx, ty, 0.225, 0.15)
         else:
             if ody < 0:
-                b.add_via(tx, ty, nname, size=0.38, drill=0.20)
-                router.add_via_obs(nname, tx, ty, 0.19, 0.10)
+                b.add_via(tx, ty, nname, size=0.45, drill=0.30)
+                router.add_via_obs(nname, tx, ty, 0.225, 0.15)
                 net_terminals[nname].append(("VIA", tx, ty))
             else:
                 net_terminals[nname].append(("B.Cu", tx, ty))
 
-    # Pre-escape J_IMU (6P JST-GH on B.Cu at X=123.65) 1.45 mm left to X=122.20 + via so +3V3_SENS never blocks SPI0 pins!
+    # Pre-escape J_IMU (6P JST-GH on B.Cu at X=123.65) 1.45 mm left to X=122.20 + 0.45/0.30 via!
     fp_imu = b.footprints["J_IMU"]
     for pad in fp_imu.pads:
         nname = pad.net.name if pad.net else ""
@@ -1003,8 +1023,8 @@ def build_board() -> None:
         w_imu = 0.28 if nname == "+3V3_SENS" else 0.16
         b.add_seg("B.Cu", (px, py), (122.20, py), w_imu, nname)
         router.add_seg("B.Cu", nname, px, py, 122.20, py, 0.5 * w_imu)
-        b.add_via(122.20, py, nname, size=0.40, drill=0.20)
-        router.add_via_obs(nname, 122.20, py, 0.20, 0.10)
+        b.add_via(122.20, py, nname, size=0.45, drill=0.30)
+        router.add_via_obs(nname, 122.20, py, 0.225, 0.15)
         net_terminals[nname].append(("VIA", 122.20, py))
 
     # Register all remaining B.Cu component terminals (and drop clean offset GND vias for any B.Cu GND pad)
@@ -1021,7 +1041,7 @@ def build_board() -> None:
             net_terminals[nname].append(("B.Cu", px, py))
 
     # Add open-area GND stitching vias so F.Cu, In1.Cu, and B.Cu GND planes are tightly stitched across all 4 edges + interior!
-    _, open_via_blk_gnd = router._build_blocked_masks("GND", trace_r=0.10, via_r=0.22, via_drill_r=0.11, clearance=0.20)
+    _, open_via_blk_gnd = router._build_blocked_masks("GND", trace_r=0.10, via_r=0.225, via_drill_r=0.15, clearance=0.20)
     for gx, gy in [
         (73.0, 81.0), (80.0, 80.5), (94.0, 80.5), (100.0, 80.5), (106.0, 80.5), (120.0, 81.0), (127.0, 82.0),
         (73.0, 119.0), (85.0, 119.0), (94.5, 119.6), (103.5, 119.6), (118.0, 119.0), (127.0, 118.0),
@@ -1030,8 +1050,8 @@ def build_board() -> None:
     ]:
         ix, iy = router.world_to_idx(gx, gy)
         if not open_via_blk_gnd[ix, iy]:
-            b.add_via(gx, gy, "GND", size=0.44, drill=0.22)
-            router.add_via_obs("GND", gx, gy, 0.22, 0.11)
+            b.add_via(gx, gy, "GND", size=0.46, drill=0.30)
+            router.add_via_obs("GND", gx, gy, 0.23, 0.15)
 
     # Also ensure every B.Cu GND pad has a short clear tie to In1.Cu if surrounded by tracks
     # (Done after signal routing below using remaining free grid cells!)
@@ -1061,25 +1081,25 @@ def build_board() -> None:
         per_net_halo[k] = nh
         total_halo += nh
 
-    # Step 4B: Route High-Current Power Nets FIRST at width = 0.85 mm!
+    # Step 4B: Route High-Current Power Nets FIRST at width = 0.85 mm, via = 0.54/0.30 mm!
     power_nets = ["+VBAT_6S", "SW_BUCK", "+5V_SYS"]
     for pnet in power_nets:
-        segs, vias = router.route_tree(pnet, net_terminals[pnet], width=0.85, via_size=0.52, via_drill=0.26, halo_cost=total_halo - per_net_halo[pnet])
+        segs, vias = router.route_tree(pnet, net_terminals[pnet], width=0.85, via_size=0.54, via_drill=0.30, halo_cost=total_halo - per_net_halo[pnet])
         for lyr, p0, p1 in segs:
             b.add_seg(lyr, p0, p1, 0.85, pnet)
         for vx, vy in vias:
-            b.add_via(vx, vy, pnet, size=0.52, drill=0.26)
+            b.add_via(vx, vy, pnet, size=0.54, drill=0.30)
 
-    # Step 4C: Route +3V3_SENS & VCC_3V3_S3 & USBC_VBUS at medium power width (0.28 mm)
+    # Step 4C: Route +3V3_SENS & VCC_3V3_S3 & USBC_VBUS at medium power width (0.28 mm, via = 0.45/0.30 mm)
     med_nets = ["+3V3_SENS", "VCC_3V3_S3", "USBC_VBUS", "GPIO_VREF"]
     for mnet in med_nets:
-        segs, vias = router.route_tree(mnet, net_terminals[mnet], width=0.28, via_size=0.42, via_drill=0.20, halo_cost=total_halo - per_net_halo[mnet])
+        segs, vias = router.route_tree(mnet, net_terminals[mnet], width=0.28, via_size=0.45, via_drill=0.30, halo_cost=total_halo - per_net_halo[mnet])
         for lyr, p0, p1 in segs:
             b.add_seg(lyr, p0, p1, 0.28, mnet)
         for vx, vy in vias:
-            b.add_via(vx, vy, mnet, size=0.42, drill=0.20)
+            b.add_via(vx, vy, mnet, size=0.45, drill=0.30)
 
-    # Step 4D: Route all remaining signal nets (ordered shortest bounding-box first!)
+    # Step 4D: Route all remaining signal nets (width = 0.15 mm, via = 0.45/0.30 mm!)
     rem_nets = [n for n in net_terminals if n not in power_nets and n not in med_nets and n != "GND"]
     def _net_span(n: str) -> float:
         ts = net_terminals[n]
@@ -1089,14 +1109,14 @@ def build_board() -> None:
         return (max(xs) - min(xs)) + (max(ys) - min(ys))
 
     for snet in sorted(rem_nets, key=_net_span):
-        segs, vias = router.route_tree(snet, net_terminals[snet], width=0.16, via_size=0.40, via_drill=0.20, halo_cost=total_halo - per_net_halo[snet])
+        segs, vias = router.route_tree(snet, net_terminals[snet], width=0.15, via_size=0.45, via_drill=0.30, halo_cost=total_halo - per_net_halo[snet])
         for lyr, p0, p1 in segs:
-            b.add_seg(lyr, p0, p1, 0.16, snet)
+            b.add_seg(lyr, p0, p1, 0.15, snet)
         for vx, vy in vias:
-            b.add_via(vx, vy, snet, size=0.40, drill=0.20)
+            b.add_via(vx, vy, snet, size=0.45, drill=0.30)
 
-    # Step 4E: Drop pure open-copper GND stitching vias near B.Cu GND pads so GND_ZONE_B.Cu floods directly into In1.Cu without blind track collisions!
-    blk_gnd, via_blk_gnd = router._build_blocked_masks("GND", trace_r=0.10, via_r=0.20, via_drill_r=0.10, clearance=0.24)
+    # Step 4E: Drop pure open-copper 0.45/0.30 mm GND stitching vias near B.Cu GND pads!
+    blk_gnd, via_blk_gnd = router._build_blocked_masks("GND", trace_r=0.10, via_r=0.225, via_drill_r=0.15, clearance=0.22)
     for ref, fp in b.footprints.items():
         if fp.layer != "B.Cu" or ref in ("J_CAM", "J_USBC"):
             continue
@@ -1123,8 +1143,8 @@ def build_board() -> None:
                     break
             if best:
                 wx, wy, nix, niy = best
-                b.add_via(wx, wy, "GND", size=0.40, drill=0.20)
-                router.add_via_obs("GND", wx, wy, 0.20, 0.10)
+                b.add_via(wx, wy, "GND", size=0.45, drill=0.30)
+                router.add_via_obs("GND", wx, wy, 0.225, 0.15)
                 via_blk_gnd[max(0, nix - 3):min(router.nx, nix + 4), max(0, niy - 3):min(router.ny, niy + 4)] = True
 
     b.add_gnd_zones()
@@ -1200,14 +1220,14 @@ def build_board() -> None:
                     "lib_footprint_mismatch": "ignore",
                 },
                 "rules": {
-                    "min_clearance": 0.127,
+                    "min_clearance": 0.105,
                     "min_copper_edge_clearance": 0.30,
-                    "min_hole_clearance": 0.20,
-                    "min_hole_to_hole": 0.20,
-                    "min_through_hole_diameter": 0.20,
-                    "min_track_width": 0.127,
-                    "min_via_annular_width": 0.08,
-                    "min_via_diameter": 0.36,
+                    "min_hole_clearance": 0.18,
+                    "min_hole_to_hole": 0.25,
+                    "min_through_hole_diameter": 0.30,
+                    "min_track_width": 0.105,
+                    "min_via_annular_width": 0.07,
+                    "min_via_diameter": 0.45,
                     "solder_mask_min_width": 0.0,
                 },
             }
@@ -1217,14 +1237,14 @@ def build_board() -> None:
             "classes": [
                 {
                     "bus_width": 12,
-                    "clearance": 0.13,
+                    "clearance": 0.11,
                     "diff_pair_gap": 0.16,
                     "diff_pair_via_gap": 0.20,
                     "diff_pair_width": 0.15,
                     "name": "Default",
                     "track_width": 0.15,
-                    "via_diameter": 0.36,
-                    "via_drill": 0.20,
+                    "via_diameter": 0.45,
+                    "via_drill": 0.30,
                     "wire_width": 6,
                 }
             ],
