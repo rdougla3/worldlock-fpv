@@ -1,7 +1,7 @@
 (kicad_sch
   (version 20230121)
   (generator "ar_fpv_carrier_builder")
-  (uuid "c768fa4e-fa26-405a-994c-0032849d3fc6")
+  (uuid "ce797b28-75c6-40af-8d5c-75ea39f761e3")
   (paper "A3")
   (title_block
     (title "WorldLock FPV — Orange Pi CM5 (RK3588S) Minimalistic 4-Layer Drone Carrier")
@@ -26,6 +26,6 @@
         "   - J_USBC + SW1: TYPEC0_OTG (JP2-3/5) + D3 USBLC6-2SC6 + 5.1k CC1/CC2 + SARADC_IN0_BOOT (JP1-93)"
     (at 45 55 0)
     (effects (font (size 2.2 2.2)) (justify left top))
-    (uuid "a22c5fa6-5fb7-485f-9790-c14bf304edfe")
+    (uuid "af120967-56a6-41eb-965e-2760a5350c5f")
   )
 )

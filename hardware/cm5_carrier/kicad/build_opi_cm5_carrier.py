@@ -27,7 +27,7 @@ from kiutils.footprint import DrillDefinition, Footprint, Pad
 from kiutils.items.brditems import GeneralSettings, LayerToken, Segment, SetupData, Via
 from kiutils.items.common import Effects, Font, Justify, Net, Position
 from kiutils.items.fpitems import FpRect, FpText
-from kiutils.items.gritems import GrArc, GrLine, GrText
+from kiutils.items.gritems import GrArc, GrCircle, GrLine, GrText
 from kiutils.items.zones import FillSettings, Hatch, Zone, ZonePolygon
 
 HERE = Path(__file__).resolve().parent
@@ -648,6 +648,45 @@ class CarrierPcbBuilder:
     def xun_pad_xy(self, jp_ref: str, xun_pin: int) -> Tuple[float, float]:
         return self.pad_xy(jp_ref, xunlong_pin_to_lcsc_c424649_pad(xun_pin))
 
+    def add_observa_logo(self, cx: float, cy: float, dx_d: float, layer: str = "B.SilkS") -> None:
+        """
+        Draws the exact vector OBSERVA emblem (16:9 rhombus + centered circle + extended crosshairs + wordmark)
+        measured directly from the reference artwork.
+        """
+        dy_d = 0.5625 * dx_d
+        r_c = 0.552 * dy_d
+        ext_x = 1.12 * dx_d
+        ext_y = 1.22 * dy_d
+        sw = 0.18
+
+        # 4 edges of the 16:9 diamond
+        verts = [(cx - dx_d, cy), (cx, cy - dy_d), (cx + dx_d, cy), (cx, cy + dy_d)]
+        for i in range(4):
+            p0, p1 = verts[i], verts[(i + 1) % 4]
+            self.board.graphicItems.append(
+                GrLine(start=Position(round(p0[0], 4), round(p0[1], 4)), end=Position(round(p1[0], 4), round(p1[1], 4)), layer=layer, width=sw, tstamp=uid())
+            )
+        # Extended horizontal & vertical crosshairs
+        self.board.graphicItems.append(
+            GrLine(start=Position(round(cx - ext_x, 4), round(cy, 4)), end=Position(round(cx + ext_x, 4), round(cy, 4)), layer=layer, width=sw, tstamp=uid())
+        )
+        self.board.graphicItems.append(
+            GrLine(start=Position(round(cx, 4), round(cy - ext_y, 4)), end=Position(round(cx, 4), round(cy + ext_y, 4)), layer=layer, width=sw, tstamp=uid())
+        )
+        # Centered inner circle
+        self.board.graphicItems.append(
+            GrCircle(center=Position(round(cx, 4), round(cy, 4)), end=Position(round(cx + r_c, 4), round(cy, 4)), layer=layer, width=sw, fill="none", tstamp=uid())
+        )
+        # "OBSERVA" wordmark beneath emblem
+        is_bot = layer == "B.SilkS"
+        eff = Effects(
+            font=Font(height=round(0.46 * dy_d, 3), width=round(0.50 * dy_d, 3), thickness=0.15),
+            justify=Justify(mirror=True) if is_bot else Justify(),
+        )
+        self.board.graphicItems.append(
+            GrText(text="OBSERVA", position=Position(round(cx, 4), round(cy + 1.78 * dy_d, 4), 0), layer=layer, effects=eff, tstamp=uid())
+        )
+
     def add_gnd_zones(self) -> None:
         x0, x1 = CX - BOARD_W / 2.0 + 0.55, CX + BOARD_W / 2.0 - 0.55
         y0, y1 = CY - BOARD_H / 2.0 + 0.55, CY + BOARD_H / 2.0 - 0.55
@@ -859,13 +898,49 @@ def build_board() -> None:
     b.add_two_pad_chip("0603", "C9",  "10uF",  117.2, 105.6, 0.0, "+3V3_SENS", "GND", "C19702")
     b.add_two_pad_chip("0603", "C10", "100nF", 117.2, 107.4, 0.0, "+3V3_SENS", "GND", "C14663")
 
-    for txt, tx, ty in [
-        ("OPi CM5 AR-FPV CARRIER v1.0", 98.0, 96.0),
-        ("NOSE +X ->", 120.0, 100.0),
-        ("NOT RADXA CM5 COMPATIBLE", 98.0, 99.5),
-    ]:
+    # =========================================================================
+    # Silkscreen Artwork:
+    #   1. F.SilkS (Under the 55x40 mm Orange Pi CM5 SoM): hidden easter egg "sudo make fly"
+    #   2. B.SilkS (Unobscured underside, pad-free banners):
+    #      - Upper-center pad-free zone (X=98.8, Y=82.4): Vector OBSERVA geometric emblem + wordmark
+    #      - Lower-center pad-free banner (X=118.5 right-anchored = left-aligned when viewing bottom of PCB, Y=115.0..119.35):
+    #          OBSERVA · AIR NODE
+    #          RK3588S MULTIVIEW CARRIER
+    #          REV 0.1 / 2026
+    #          DESIGNED BY R. DOUGLAS
+    # =========================================================================
+    b.board.graphicItems.append(
+        GrText(
+            text="sudo make fly",
+            position=Position(100.0, 100.0, 0),
+            layer="F.SilkS",
+            effects=Effects(font=Font(height=1.35, width=1.35, thickness=0.20)),
+            tstamp=uid(),
+        )
+    )
+
+    # Vector OBSERVA Logo in upper-center B.SilkS pad-free canvas (balanced 1.35 mm breathing margin from top Edge.Cuts & D2!)
+    b.add_observa_logo(cx=98.8, cy=82.70, dx_d=3.45, layer="B.SilkS")
+
+    # 4-Line Spec Tag Block in lower B.SilkS pad-free banner (all text >= 0.82 mm height for 0 KiCad DRC warnings & crisp JLCPCB legend)
+    tag_lines = [
+        ("OBSERVA · AIR NODE",        114.95, 0.92, 0.16),
+        ("RK3588S MULTIVIEW CARRIER", 116.35, 0.84, 0.15),
+        ("REV 0.1 / 2026",            117.68, 0.82, 0.15),
+        ("DESIGNED BY R. DOUGLAS",    119.00, 0.82, 0.15),
+    ]
+    for txt, ty, fh, fth in tag_lines:
         b.board.graphicItems.append(
-            GrText(text=txt, position=Position(tx, ty, 0), layer="F.SilkS", effects=Effects(font=Font(height=0.90, width=0.90, thickness=0.15)), tstamp=uid())
+            GrText(
+                text=txt,
+                position=Position(118.0, ty, 0),
+                layer="B.SilkS",
+                effects=Effects(
+                    font=Font(height=fh, width=fh, thickness=fth),
+                    justify=Justify(horizontally="left", mirror=True),
+                ),
+                tstamp=uid(),
+            )
         )
 
     # =========================================================================
