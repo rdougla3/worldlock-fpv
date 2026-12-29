@@ -1,6 +1,6 @@
 (footprint "JST_GH_SM06B-GHS-TB"
   (layer "F.Cu")
-  (tedit 6b327c16)
+  (tedit 6b33a74c)
   (attr smd)
   (pad "1" smd roundrect (at -3.125 -1.85 0.0) (size 0.6 1.7) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.2))
   (pad "2" smd roundrect (at -1.875 -1.85 0.0) (size 0.6 1.7) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.2))

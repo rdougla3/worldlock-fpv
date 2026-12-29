@@ -1301,8 +1301,9 @@ def audit_jlcpcb_gerbers_silkscreen_and_cpl(
     Pin-1 indicators, and 6P JST-GH port disambiguation labels), and CPL centroid +
     Bottom-layer X-mirroring consistency.
     """
-    # 1. Check Gerber region fills (G36*) on copper pour layers
+    # 1. Check Gerber region fills (G36*) on copper pour layers + exact (0,0) Gerber/Drill-to-CPL origin match
     unfilled_gerber_pours: List[str] = []
+    gerber_origin_errors: List[str] = []
     if gerber_zip.exists():
         with zipfile.ZipFile(gerber_zip) as zf:
             for req_tok in ("F_Cu", "In1_Cu", "B_Cu"):
@@ -1313,6 +1314,26 @@ def audit_jlcpcb_gerbers_silkscreen_and_cpl(
                     gtxt = zf.read(zname).decode("utf-8", errors="ignore")
                     if gtxt.count("G36*") < 1:
                         unfilled_gerber_pours.append(f"{zname} contains 0 filled zone polygons (G36*) — GND plane missing!")
+            edge_name = next((n for n in zf.namelist() if "Edge_Cuts" in n), None)
+            if edge_name is not None:
+                etxt = zf.read(edge_name).decode("utf-8", errors="ignore")
+                xs_mm = [int(m.group(1)) * 1e-6 for m in re.finditer(r"X(-?\d+)Y(-?\d+)D0[12]\*", etxt)]
+                ys_mm = [int(m.group(2)) * 1e-6 for m in re.finditer(r"X(-?\d+)Y(-?\d+)D0[12]\*", etxt)]
+                if xs_mm and ys_mm:
+                    min_gx, min_gy = min(xs_mm), min(ys_mm)
+                    if abs(min_gx) > 0.25 or abs(min_gy) > 0.25:
+                        gerber_origin_errors.append(
+                            f"Gerber Edge_Cuts lower-left=({min_gx:.2f}, {min_gy:.2f})mm != CPL (0.00, 0.00)mm origin "
+                            "(causes JLCPCB Top/Bottom component offset in thin air!)"
+                        )
+            pth_name = next((n for n in zf.namelist() if n.endswith("-PTH.drl")), None)
+            if pth_name is not None:
+                dtxt = zf.read(pth_name).decode("utf-8", errors="ignore")
+                d_ys = [float(m.group(2)) for m in re.finditer(r"^X(-?[0-9.]+)Y(-?[0-9.]+)", dtxt, flags=re.MULTILINE)]
+                if d_ys and min(d_ys) < -0.1:
+                    gerber_origin_errors.append(
+                        f"Excellon {pth_name} uses negative unshifted KiCad sheet Y ({min(d_ys):.2f}mm) instead of plot origin (0,0)!"
+                    )
 
     # 2. Check visible silkscreen legends & polarity markers on F.SilkS / B.SilkS
     fps = index_board_footprints(board)
@@ -1369,6 +1390,28 @@ def audit_jlcpcb_gerbers_silkscreen_and_cpl(
             cpl_errors.append(
                 f"{ref}: CPL Mid=({cpl_x:.2f}, {cpl_y:.2f})mm offset by {err_xy:.2f}mm from body centroid ({exp_x:.2f}, {exp_y:.2f})mm"
             )
+
+        pkg_jlc_off = {
+            "ESOP-8_3.9x4.9mm_P1.27mm_EP": 270.0,
+            "SOT-583-8":                   270.0,
+            "SOT-23-6":                    270.0,
+            "SOT-23-5":                    180.0,
+        }.get(fp.entryName, 0.0)
+        exp_rot = ((360.0 - fp_deg + pkg_jlc_off) if fp.layer == "B.Cu" else (fp_deg + pkg_jlc_off)) % 360.0
+        cpl_rot = float(crow["Rotation"].strip()) % 360.0
+        rot_diff = min(abs(cpl_rot - exp_rot), 360.0 - abs(cpl_rot - exp_rot))
+        # Non-polarized 2-pad passives/inductors & symmetric 100-pin DF40 are 180-deg invariant; polarized/multi-pin require exact match
+        is_180_sym = fp.entryName in ("SMD_0603", "SMD_0805", "SMD_1206", "SMD_IND_7066", "HRS_DF40HC_3.0_100DS_0.4V") and not ref.startswith(("LED", "D"))
+        if is_180_sym:
+            rot_ok = (rot_diff <= 0.5) or (abs(rot_diff - 180.0) <= 0.5)
+        else:
+            rot_ok = rot_diff <= 0.5
+        if not rot_ok:
+            cpl_errors.append(
+                f"{ref} ({fp.entryName} on {fp.layer}): CPL Rotation={cpl_rot:.1f} != expected JLCPCB {exp_rot:.1f}"
+            )
+
+    cpl_errors.extend(gerber_origin_errors)
 
     # Check B.Cu 2-pad polarized parts for un-mirrored local Pad-1 X coordinate (`px < 0` on B.Cu flips Pad 1 to right in bottom view)
     for pol_ref in ("D1", "D2", "LED1", "LED2"):

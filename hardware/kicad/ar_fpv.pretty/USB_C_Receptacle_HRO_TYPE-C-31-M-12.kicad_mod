@@ -1,6 +1,6 @@
 (footprint "USB_C_Receptacle_HRO_TYPE-C-31-M-12"
   (layer "F.Cu")
-  (tedit 6b327c16)
+  (tedit 6b33a74c)
   (attr smd)
   (pad "A1B12" smd roundrect (at -3.25 -4.045 0.0) (size 0.6 1.45) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.2))
   (pad "A4B9" smd roundrect (at -2.45 -4.045 0.0) (size 0.6 1.45) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.2))

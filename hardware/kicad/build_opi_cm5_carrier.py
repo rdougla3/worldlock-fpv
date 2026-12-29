@@ -445,6 +445,10 @@ class CarrierPcbBuilder:
         # Genuine JLCPCB 4-layer ENIG solder-mask rules (never zeroed out!)
         self.board.setup.padToMaskClearance = 0.038
         self.board.setup.solderMaskMinWidth = 0.08
+        # Lock Gerber/Excellon plot & drill origin to panel lower-left (71.0, 121.0) == CPL (0, 0)!
+        panel_origin = Position(round(CX - BOARD_W / 2.0, 4), round(CY + BOARD_H / 2.0, 4))
+        self.board.setup.auxAxisOrigin = panel_origin
+        self.board.setup.gridOrigin = panel_origin
 
     def net(self, name: str) -> Net:
         if name not in self.nets:

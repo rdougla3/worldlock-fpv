@@ -89,6 +89,14 @@ PACKAGE_3D_DIMS_MM: Dict[str, Tuple[float, float, float]] = {
     "SMD_0603":                               (1.60,  0.85, 0.80),
 }
 
+# Verified EasyEDA / JLCPCB 3D SMT library 0-deg tape-and-reel rotation offsets relative to ar_fpv.pretty
+PACKAGE_JLC_ROT_OFFSET_DEG: Dict[str, float] = {
+    "ESOP-8_3.9x4.9mm_P1.27mm_EP": 270.0,
+    "SOT-583-8":                   270.0,
+    "SOT-23-6":                    270.0,
+    "SOT-23-5":                    180.0,
+}
+
 
 def _fp_ref_val(fp: Any) -> Tuple[str, str]:
     ref = ""
@@ -133,6 +141,7 @@ def export_gerbers_and_drills() -> Path:
                 "--output", str(tdir) + "/",
                 "--layers", "F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts",
                 "--subtract-soldermask",
+                "--use-drill-file-origin",
                 "--no-x2",
                 str(PCB_PATH),
             ],
@@ -145,6 +154,7 @@ def export_gerbers_and_drills() -> Path:
                 "kicad-cli", "pcb", "export", "drill",
                 "--output", str(tdir) + "/",
                 "--format", "excellon",
+                "--drill-origin", "plot",
                 "--excellon-units", "mm",
                 "--excellon-separate-th",
                 "--generate-map",
@@ -519,7 +529,9 @@ def export_bom_and_cpl(board: Board) -> Tuple[int, int]:
         bcx, bcy = _fp_courtyard_board_center(fp)
         mid_x = round(bcx - ORIGIN_X, 4)
         mid_y = round(ORIGIN_Y - bcy, 4)
-        rot = float(fp.position.angle or 0.0) % 360.0
+        raw_deg = float(fp.position.angle or 0.0)
+        pkg_off = PACKAGE_JLC_ROT_OFFSET_DEG.get(pkg, 0.0)
+        rot = ((360.0 - raw_deg + pkg_off) if is_bot else (raw_deg + pkg_off)) % 360.0
         cpl_rows.append(
             {
                 "Designator": ref,
