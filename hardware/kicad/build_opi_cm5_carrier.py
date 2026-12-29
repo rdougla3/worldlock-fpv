@@ -61,14 +61,16 @@ BOARD_H = 42.0
 CORNER_R = 2.0
 
 # Breakaway Mouse-Bite Nose Satellite PCB (Sub-Board 2: TDK ICM-42688-P, Different Design = 2)
-IMU_CX = 106.0
+# Positioned on the East North-edge span (X in [108.90, 127.50]) so BOTH J_USBC (X=81.3..90.3)
+# and J_CAM2 (X=94.5..110.9, FFC ribbon X=97.0..108.5) have 100% unobstructed open air even before depaneling!
+IMU_CX = 118.20
 IMU_CY = 66.5
 IMU_W = 18.6
 IMU_H = 19.0
 IMU_CORNER_R = 1.4
 TAB_SLOT_H = 3.0       # Y = 76.0 .. 79.0 mm milled 3.0 mm routing channel
-TAB_W_X0, TAB_W_X1 = 98.30, 101.30   # West 3.0 mm mouse-bite tab
-TAB_E_X0, TAB_E_X1 = 110.70, 113.70  # East 3.0 mm mouse-bite tab
+TAB_W_X0, TAB_W_X1 = 111.00, 114.00   # West 3.0 mm mouse-bite tab (clear of J_CAM2!)
+TAB_E_X0, TAB_E_X1 = 122.40, 125.40   # East 3.0 mm mouse-bite tab
 
 
 def uid() -> str:
@@ -324,16 +326,28 @@ class GridRouter3Layer:
                             heapq.heappush(pq, (ng + h, nxt))
 
                 if len(allowed_layers) > 1 and not via_blk[cix, ciy] and all(not blocked[l_a, cix, ciy] for l_a in allowed_layers):
-                    for nli in allowed_layers:
-                        if nli == cli:
-                            continue
-                        nxt = (nli, cix, ciy)
-                        ng = cg + 8.5
-                        if ng + 1e-6 < g_cost.get(nxt, 1e18):
-                            g_cost[nxt] = ng
-                            parent[nxt] = cur
-                            h = math.hypot(cix - t_ix, ciy - t_iy) + (0.0 if nli in t_lis else 2.5)
-                            heapq.heappush(pq, (ng + h, nxt))
+                    too_close_prev_via = False
+                    anc = cur
+                    for _ in range(5):
+                        if anc not in parent:
+                            break
+                        panc = parent[anc]
+                        if panc[0] != anc[0]:
+                            if math.hypot((cix - anc[1]) * self.step, (ciy - anc[2]) * self.step) < (2.0 * via_dr + 0.30):
+                                too_close_prev_via = True
+                                break
+                        anc = panc
+                    if not too_close_prev_via:
+                        for nli in allowed_layers:
+                            if nli == cli:
+                                continue
+                            nxt = (nli, cix, ciy)
+                            ng = cg + 8.5
+                            if ng + 1e-6 < g_cost.get(nxt, 1e18):
+                                g_cost[nxt] = ng
+                                parent[nxt] = cur
+                                h = math.hypot(cix - t_ix, ciy - t_iy) + (0.0 if nli in t_lis else 2.5)
+                                heapq.heappush(pq, (ng + h, nxt))
 
             if reached is None:
                 raise RuntimeError(f"A* failed to route net '{net_name}' to terminal ({t_lis}, {t_wx}, {t_wy})")
@@ -539,6 +553,7 @@ class CarrierPcbBuilder:
         mpn: str = "",
         smd: bool = True,
         crtyd: Tuple[float, float, float, float] = (-1.0, -1.0, 1.0, 1.0),
+        fab_rect: Optional[Tuple[float, float, float, float]] = None,
         pin1_dot: Optional[Tuple[float, float]] = None,
         cathode_bar_x: Optional[Tuple[float, float, float]] = None,
     ) -> Footprint:
@@ -574,10 +589,14 @@ class CarrierPcbBuilder:
             FpText(type="value", text=val, position=Position(0.0, 0.0, 0), layer=fab, hide=True, effects=eff_val, tstamp=uid()),
             FpRect(start=Position(round(crtyd[0], 3), round(crtyd[1], 3)), end=Position(round(crtyd[2], 3), round(crtyd[3], 3)), layer=cy_layer, width=0.05, tstamp=uid()),
         ])
+        if fab_rect is not None:
+            fp.graphicItems.append(
+                FpRect(start=Position(round(fab_rect[0], 3), round(fab_rect[1], 3)), end=Position(round(fab_rect[2], 3), round(fab_rect[3], 3)), layer=fab, width=0.10, tstamp=uid())
+            )
         if pin1_dot is not None:
             dx_d, dy_d = pin1_dot
             fp.graphicItems.append(
-                FpCircle(center=Position(round(dx_d, 3), round(dy_d, 3)), end=Position(round(dx_d + 0.20, 3), round(dy_d, 3)), layer=silk, width=0.16, fill="solid", tstamp=uid())
+                FpCircle(center=Position(round(dx_d, 3), round(dy_d, 3)), end=Position(round(dx_d + 0.16, 3), round(dy_d, 3)), layer=silk, width=0.12, fill="solid", tstamp=uid())
             )
         if cathode_bar_x is not None:
             bx, by0, by1 = cathode_bar_x
@@ -615,7 +634,7 @@ class CarrierPcbBuilder:
         return fp
 
     def add_mounting_hole_m2(self, ref: str, x: float, y: float) -> Footprint:
-        fp = self._base_fp("MountingHole_2.2mm_M2", ref, "M2_Hole", x, y, 0.0, "F.Cu", smd=False, crtyd=(-1.95, -1.95, 1.95, 1.95))
+        fp = self._base_fp("MountingHole_2.2mm_M2", ref, "M2_Hole", x, y, 0.0, "F.Cu", smd=False, crtyd=(-2.25, -2.25, 2.25, 2.25))
         fp.pads.append(Pad(number="1", type="np_thru_hole", shape="circle", position=Position(0, 0, 0), size=Position(2.20, 2.20), drill=DrillDefinition(diameter=2.20), layers=["*.Cu", "*.Mask"], tstamp=uid()))
         return fp
 
@@ -634,26 +653,30 @@ class CarrierPcbBuilder:
 
     def add_lga14_icm42688p(self, ref: str, val: str, x: float, y: float, angle: float, pin_nets: Dict[int, str], lcsc: str = "C1850418") -> Footprint:
         """
-        Official TDK InvenSense ICM-42688-P (DS-000347, 2.5 x 3.0 x 0.91 mm 0.50 mm-pitch LGA-14,
-        KiCad Package_LGA:LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y) mirrored cleanly onto B.Cu.
+        Official TDK InvenSense ICM-42688-P (DS-000347, 3.0 x 2.5 x 0.91 mm 0.50 mm-pitch LGA-14,
+        KiCad Package_LGA:LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y & EasyEDA LGA-14_L3.0-W2.5-P0.50-TL)
+        mirrored cleanly onto B.Cu: 3.00 mm along X (+-1.50 mm), 2.50 mm along Y (+-1.25 mm).
         Mask dams >= 0.144 mm (exceeds JLCPCB 0.080 mm ENIG rule with 0.038 mm mask expansion).
         """
         fp = self._base_fp(
             "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y", ref, val, x, y, angle, "B.Cu",
-            lcsc=lcsc, mpn=val, crtyd=(-1.75, -1.95, 1.75, 1.95), pin1_dot=(+1.58, -1.20),
+            lcsc=lcsc, mpn=val,
+            crtyd=(-1.85, -1.60, 1.85, 1.60),
+            fab_rect=(-1.50, -1.25, 1.50, 1.25),
+            pin1_dot=(+1.65, -1.25),
         )
-        # Pins 1..4 (Left column in F.Cu -> +1.10 X column on B.Cu, Y = -0.75 .. +0.75)
+        # Pins 1..4 (Left 4-pin vertical column in F.Cu -> +1.1625 X column on B.Cu, Y = -0.75 .. +0.75)
         for i in range(1, 5):
-            self._smd_pad(fp, str(i), +1.10, -0.75 + 0.50 * (i - 1), 0.65, 0.28, pin_nets.get(i, ""))
-        # Pins 5..7 (Bottom row in F.Cu -> Y = +1.35 on B.Cu, X = +0.50, 0.00, -0.50)
+            self._smd_pad(fp, str(i), +1.1625, -0.75 + 0.50 * (i - 1), 0.625, 0.28, pin_nets.get(i, ""))
+        # Pins 5..7 (Bottom 3-pin horizontal row in F.Cu -> Y = +0.9125 on B.Cu, X = +0.50, 0.00, -0.50)
         for i in range(5, 8):
-            self._smd_pad(fp, str(i), +0.50 - 0.50 * (i - 5), +1.35, 0.28, 0.65, pin_nets.get(i, ""))
-        # Pins 8..11 (Right column in F.Cu -> -1.10 X column on B.Cu, Y = +0.75 .. -0.75)
+            self._smd_pad(fp, str(i), +0.50 - 0.50 * (i - 5), +0.9125, 0.28, 0.625, pin_nets.get(i, ""))
+        # Pins 8..11 (Right 4-pin vertical column in F.Cu -> -1.1625 X column on B.Cu, Y = +0.75 .. -0.75)
         for i in range(8, 12):
-            self._smd_pad(fp, str(i), -1.10, +0.75 - 0.50 * (i - 8), 0.65, 0.28, pin_nets.get(i, ""))
-        # Pins 12..14 (Top row in F.Cu -> Y = -1.35 on B.Cu, X = -0.50, 0.00, +0.50)
+            self._smd_pad(fp, str(i), -1.1625, +0.75 - 0.50 * (i - 8), 0.625, 0.28, pin_nets.get(i, ""))
+        # Pins 12..14 (Top 3-pin horizontal row in F.Cu -> Y = -0.9125 on B.Cu, X = -0.50, 0.00, +0.50)
         for i in range(12, 15):
-            self._smd_pad(fp, str(i), -0.50 + 0.50 * (i - 12), -1.35, 0.28, 0.65, pin_nets.get(i, ""))
+            self._smd_pad(fp, str(i), -0.50 + 0.50 * (i - 12), -0.9125, 0.28, 0.625, pin_nets.get(i, ""))
         return fp
 
     def add_fsync_solder_pads(self, ref: str, x: float, y: float, net_3v3: str, net_1v8: str, net_gnd: str) -> Footprint:
@@ -672,7 +695,9 @@ class CarrierPcbBuilder:
     def add_df40_100pin(self, ref: str, x: float, y: float, angle: float, xunlong_pin_nets: Dict[int, str]) -> Footprint:
         fp = self._base_fp(
             "HRS_DF40HC_3.0_100DS_0.4V", ref, "SH-40HC(3.0)-100DS-0.4V(51)", x, y, angle, "F.Cu",
-            lcsc="C56379534", mpn="SH-40HC(3.0)-100DS-0.4V(51)", crtyd=(-11.2, -2.0, 11.2, 2.0),
+            lcsc="C56379534", mpn="SH-40HC(3.0)-100DS-0.4V(51)",
+            crtyd=(-11.2, -2.0, 11.2, 2.0),
+            fab_rect=(-11.10, -1.80, 11.10, 1.80),
             pin1_dot=(+10.55, +1.32),
         )
         hirose_nets = {xunlong_pin_to_lcsc_c424649_pad(k): v for k, v in xunlong_pin_nets.items()}
@@ -689,16 +714,16 @@ class CarrierPcbBuilder:
           - When flipped onto B.Cu: Pad 1 is at +dx, Pad 2 is at -dx!
         """
         dims = {
-            "0603":     (0.78, 0.80, 0.90, (-1.28, -0.58, 1.28, 0.58)),
-            "0805":     (0.95, 1.00, 1.25, (-1.58, -0.78, 1.58, 0.78)),
-            "1206":     (1.45, 1.15, 1.65, (-2.18, -0.98, 2.18, 0.98)),
-            "SMA":      (2.00, 1.50, 1.70, (-3.00, -1.45, 3.00, 1.45)),
-            "SMB":      (2.15, 1.60, 2.15, (-3.25, -1.75, 3.25, 1.75)),
-            "IND_7066": (2.35, 1.85, 3.30, (-3.68, -3.42, 3.68, 3.42)),
+            "0603":     (0.78, 0.80, 0.90, (-1.28, -0.58, 1.28, 0.58), (-0.80, -0.425, 0.80, 0.425)),
+            "0805":     (0.95, 1.00, 1.25, (-1.58, -0.78, 1.58, 0.78), (-1.00, -0.625, 1.00, 0.625)),
+            "1206":     (1.45, 1.15, 1.65, (-2.18, -0.98, 2.18, 0.98), (-1.60, -0.80, 1.60, 0.80)),
+            "SMA":      (2.00, 1.50, 1.70, (-3.00, -1.45, 3.00, 1.45), (-2.25, -1.35, 2.25, 1.35)),
+            "SMB":      (2.15, 1.60, 2.15, (-3.25, -1.75, 3.25, 1.75), (-2.30, -1.80, 2.30, 1.80)),
+            "IND_7066": (2.35, 1.85, 3.30, (-3.68, -3.42, 3.68, 3.42), (-3.50, -3.30, 3.50, 3.30)),
         }
-        dx, sx, sy, cy_box = dims[pkg]
-        cbar = (+dx + 0.5 * sx + 0.28, -0.55 * sy, +0.55 * sy) if polarized else None
-        fp = self._base_fp(f"SMD_{pkg}", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=mpn or val, crtyd=cy_box, cathode_bar_x=cbar)
+        dx, sx, sy, cy_box, fab_box = dims[pkg]
+        cbar = (+dx + 0.5 * sx + 0.30, -0.55 * sy, +0.55 * sy) if polarized else None
+        fp = self._base_fp(f"SMD_{pkg}", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=mpn or val, crtyd=cy_box, fab_rect=fab_box, cathode_bar_x=cbar)
         self._smd_pad(fp, "1", +dx, 0.0, sx, sy, net1)
         self._smd_pad(fp, "2", -dx, 0.0, sx, sy, net2)
         return fp
@@ -706,7 +731,10 @@ class CarrierPcbBuilder:
     def add_esop8(self, ref: str, val: str, x: float, y: float, angle: float, pin_nets: Dict[int, str], lcsc: str) -> Footprint:
         fp = self._base_fp(
             "ESOP-8_3.9x4.9mm_P1.27mm_EP", ref, val, x, y, angle, "B.Cu",
-            lcsc=lcsc, mpn=val, crtyd=(-3.7, -2.7, 3.7, 2.7), pin1_dot=(+3.10, -2.70),
+            lcsc=lcsc, mpn=val,
+            crtyd=(-3.7, -2.7, 3.7, 2.7),
+            fab_rect=(-1.95, -2.45, 1.95, 2.45),
+            pin1_dot=(+3.10, -2.70),
         )
         for i in range(1, 5):
             self._smd_pad(fp, str(i), +2.475, -1.905 + 1.27 * (i - 1), 1.75, 0.60, pin_nets[i])
@@ -721,7 +749,12 @@ class CarrierPcbBuilder:
 
     def add_sot583_8(self, ref: str, val: str, x: float, y: float, angle: float, pin_nets: Dict[int, str], lcsc: str) -> Footprint:
         """Official TI DRL0008A / KiCad SOT-583-8 (0.50 mm pitch, 2.1x1.6 mm) mirrored onto B.Cu."""
-        fp = self._base_fp("SOT-583-8", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=val, crtyd=(-1.35, -1.35, 1.35, 1.35), pin1_dot=(+0.95, -1.25))
+        fp = self._base_fp(
+            "SOT-583-8", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=val,
+            crtyd=(-1.35, -1.35, 1.35, 1.35),
+            fab_rect=(-0.60, -1.05, 0.60, 1.05),
+            pin1_dot=(+0.95, -1.35),
+        )
         for i in range(1, 5):
             self._smd_pad(fp, str(i), +0.74, -0.75 + 0.50 * (i - 1), 0.67, 0.28, pin_nets.get(i, ""))
         for i in range(5, 9):
@@ -729,13 +762,23 @@ class CarrierPcbBuilder:
         return fp
 
     def add_sot23_5(self, ref: str, val: str, x: float, y: float, angle: float, pin_nets: Dict[int, str], lcsc: str) -> Footprint:
-        fp = self._base_fp("SOT-23-5", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=val, crtyd=(-2.05, -1.70, 2.05, 1.70), pin1_dot=(+1.55, -1.78))
+        fp = self._base_fp(
+            "SOT-23-5", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=val,
+            crtyd=(-2.05, -1.70, 2.05, 1.70),
+            fab_rect=(-0.80, -1.45, 0.80, 1.45),
+            pin1_dot=(+1.55, -1.78),
+        )
         for pin, (px, py) in {1: (+1.1375, -0.95), 2: (+1.1375, 0.0), 3: (+1.1375, +0.95), 4: (-1.1375, +0.95), 5: (-1.1375, -0.95)}.items():
             self._smd_pad(fp, str(pin), px, py, 1.325, 0.60, pin_nets.get(pin, ""))
         return fp
 
     def add_sot23_6(self, ref: str, val: str, x: float, y: float, angle: float, pin_nets: Dict[int, str], lcsc: str) -> Footprint:
-        fp = self._base_fp("SOT-23-6", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=val, crtyd=(-2.05, -1.70, 2.05, 1.70), pin1_dot=(+1.55, -1.78))
+        fp = self._base_fp(
+            "SOT-23-6", ref, val, x, y, angle, "B.Cu", lcsc=lcsc, mpn=val,
+            crtyd=(-2.05, -1.70, 2.05, 1.70),
+            fab_rect=(-0.80, -1.45, 0.80, 1.45),
+            pin1_dot=(+1.55, -1.78),
+        )
         for pin, (px, py) in {1: (+1.1375, -0.95), 2: (+1.1375, 0.0), 3: (+1.1375, +0.95), 4: (-1.1375, +0.95), 5: (-1.1375, 0.0), 6: (-1.1375, -0.95)}.items():
             self._smd_pad(fp, str(pin), px, py, 1.325, 0.60, pin_nets.get(pin, ""))
         return fp
@@ -743,10 +786,13 @@ class CarrierPcbBuilder:
     def add_jst_gh_ra(self, ref: str, val: str, npins: int, x: float, y: float, angle: float, pin_nets: Dict[int, str], lcsc: str, mpn: str) -> Footprint:
         half_span = 0.5 * (npins - 1) * 1.25
         mp_x = half_span + 1.85
+        fab_hx = half_span + 2.25
         fp = self._base_fp(
             f"JST_GH_SM0{npins}B-GHS-TB", ref, val, x, y, angle, "B.Cu",
-            lcsc=lcsc, mpn=mpn, crtyd=(-mp_x - 0.85, -3.00, mp_x + 0.85, 3.00),
-            pin1_dot=(+half_span + 0.70, -2.55),
+            lcsc=lcsc, mpn=mpn,
+            crtyd=(-mp_x - 0.85, -3.00, mp_x + 0.85, 3.00),
+            fab_rect=(-fab_hx, -1.80, fab_hx, +2.75),
+            pin1_dot=(+half_span + 0.75, -2.55),
         )
         for i in range(1, npins + 1):
             self._smd_pad(fp, str(i), +half_span - 1.25 * (i - 1), -1.85, 0.60, 1.70, pin_nets.get(i, ""))
@@ -758,8 +804,10 @@ class CarrierPcbBuilder:
         half_span = 0.5 * 21 * 0.50
         fp = self._base_fp(
             "FPC_22P_0.5mm_AFC01-S22FCA-00", ref, "MIPI_CSI0_22P", x, y, angle, "B.Cu",
-            lcsc="C49260526", mpn="AFC01-S22FCA-00", crtyd=(-8.30, -2.80, 8.30, 2.80),
-            pin1_dot=(+half_span + 0.65, -2.35),
+            lcsc="C49260526", mpn="AFC01-S22FCA-00",
+            crtyd=(-8.30, -2.65, 8.30, 4.05),
+            fab_rect=(-8.20, -1.20, 8.20, +4.00),
+            pin1_dot=(+half_span + 0.70, -2.35),
         )
         for i in range(1, 23):
             self._smd_pad(fp, str(i), +half_span - 0.50 * (i - 1), -1.85, 0.28, 1.30, pin_nets[i])
@@ -771,7 +819,9 @@ class CarrierPcbBuilder:
         # Official KiCad USB_C_Receptacle_HRO_TYPE-C-31-M-12 mirrored to B.Cu (Fab body -4.47..+4.47 x -3.65..+3.65 centered at 0,0)
         fp = self._base_fp(
             "USB_C_Receptacle_HRO_TYPE-C-31-M-12", ref, "USB-C_OTG_FLASH", x, y, angle, "B.Cu",
-            lcsc="C165948", mpn="TYPE-C-31-M-12", crtyd=(-5.10, -4.95, 5.10, 4.15),
+            lcsc="C165948", mpn="TYPE-C-31-M-12",
+            crtyd=(-5.10, -4.95, 5.10, 4.15),
+            fab_rect=(-4.47, -3.65, 4.47, 3.65),
         )
         for pnum, px, w, nname in [
             ("A1B12", +3.25, 0.60, "GND"),
@@ -813,7 +863,12 @@ class CarrierPcbBuilder:
         return fp
 
     def add_tact_switch(self, ref: str, x: float, y: float, net_a: str, net_b: str) -> Footprint:
-        fp = self._base_fp("SW_SPST_TS-1187A", ref, "MASKROM_BOOT", x, y, 0.0, "B.Cu", lcsc="C318884", mpn="TS-1187A-B-A-B", crtyd=(-3.35, -2.55, 3.35, 2.55))
+        fp = self._base_fp(
+            "SW_SPST_TS-1187A", ref, "MASKROM_BOOT", x, y, 0.0, "B.Cu",
+            lcsc="C318884", mpn="TS-1187A-B-A-B",
+            crtyd=(-3.35, -2.55, 3.35, 2.55),
+            fab_rect=(-2.55, -2.55, 2.55, 2.55),
+        )
         self._smd_pad(fp, "1", +2.70, -1.85, 1.00, 0.85, net_a)
         self._smd_pad(fp, "2", -2.70, -1.85, 1.00, 0.85, net_a)
         self._smd_pad(fp, "3", +2.70, +1.85, 1.00, 0.85, net_b)
@@ -942,6 +997,19 @@ class CarrierPcbBuilder:
             is_bot = fp.layer == "B.Cu"
             lib_fp = Footprint(entryName=fp.entryName, layer="F.Cu")
             lib_fp.attributes = fp.attributes
+            for gi in fp.graphicItems:
+                if isinstance(gi, FpRect):
+                    lyr = gi.layer.replace("B.", "F.")
+                    sx0 = -gi.start.X if is_bot else gi.start.X
+                    ex0 = -gi.end.X if is_bot else gi.end.X
+                    lib_fp.graphicItems.append(
+                        FpRect(
+                            start=Position(round(min(sx0, ex0), 3), gi.start.Y),
+                            end=Position(round(max(sx0, ex0), 3), gi.end.Y),
+                            layer=lyr,
+                            width=gi.width,
+                        )
+                    )
             for p in fp.pads:
                 new_layers = [l.replace("B.", "F.") for l in p.layers]
                 cp = Pad(
@@ -960,25 +1028,29 @@ class CarrierPcbBuilder:
 def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
     """
     Emits a complete, valid KiCad 7.0 `.kicad_sch` schematic containing embedded `lib_symbols`,
-    every placed component symbol matching the PCB 1:1 (Reference, Value, Footprint, LCSC, MPN),
-    and orthogonal pin-to-net `(wire ...)` + `(label ...)` connections across a clean grid.
+    100% of electrical footprints on the PCB (including J_VBAT, J_FSYNC, TP1, TP2 with `in_bom no`),
+    and dynamic per-column non-overlapping vertical layout so `kicad-cli sch export netlist`
+    compiles with 0 warnings, 0 wire collisions, 0 dangling nets, and 1:1 pin-to-net PCB parity.
     """
     lib_defs: List[str] = []
     placed_syms: List[str] = []
     wires_and_labels: List[str] = []
     defined_libs: Set[str] = set()
 
-    smd_fps = [
+    elec_fps = [
         (ref, fp)
         for ref, fp in sorted(b.footprints.items())
-        if not getattr(fp.attributes, "excludeFromBom", False)
+        if any(p.net and p.net.name for p in fp.pads)
     ]
 
-    for idx, (ref, fp) in enumerate(smd_fps):
+    n_cols = 8
+    col_next_top_y = [25.40] * n_cols
+
+    for ref, fp in elec_fps:
         val = next((gi.text for gi in fp.graphicItems if getattr(gi, "type", "") == "value"), fp.entryName)
         lcsc = fp.properties.get("LCSC", "")
         mpn = fp.properties.get("MPN", val)
-        # Collect unique numbered pads
+        in_bom_tok = "no" if getattr(fp.attributes, "excludeFromBom", False) else "yes"
         seen_pnums: List[Tuple[str, str]] = []
         seen_set: Set[str] = set()
         for p in fp.pads:
@@ -987,7 +1059,10 @@ def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
                 seen_pnums.append((p.number, p.net.name if p.net else ""))
 
         lib_name = f"ar_fpv_sch:SYM_{fp.entryName.replace('-', '_').replace('.', '_')}_{len(seen_pnums)}P"
-        box_h = max(5.08, (len(seen_pnums) + 1) * 1.27)
+        n_half_steps = max(4, len(seen_pnums) + 2)
+        if n_half_steps % 2 == 1:
+            n_half_steps += 1
+        box_h = round(n_half_steps * 1.27, 2)
         if lib_name not in defined_libs:
             defined_libs.add(lib_name)
             pin_lines = []
@@ -1002,7 +1077,7 @@ def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
             pins_str = "\n".join(pin_lines)
             base_sym = lib_name.split(":")[1]
             lib_defs.append(
-                f'    (symbol "{lib_name}" (in_bom yes) (on_board yes)\n'
+                f'    (symbol "{lib_name}" (in_bom {in_bom_tok}) (on_board yes)\n'
                 f'      (property "Reference" "U" (at 0 {0.5*box_h+1.27:.2f} 0) (effects (font (size 1.27 1.27))))\n'
                 f'      (property "Value" "{base_sym}" (at 0 {-0.5*box_h-1.27:.2f} 0) (effects (font (size 1.27 1.27))))\n'
                 f'      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))\n'
@@ -1016,15 +1091,19 @@ def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
                 f'    )'
             )
 
-        col = idx % 8
-        row = idx // 8
-        sx = round(38.1 + col * 45.72, 2)
-        sy = round(35.56 + row * 38.10, 2)
+        # Pick shortest column so 100-pin DF40 receptacles never overlap any adjacent row!
+        col = min(range(n_cols), key=lambda c: col_next_top_y[c])
+        sx = round(50.80 + col * 68.58, 2)
+        sy = round(col_next_top_y[col] + 0.5 * box_h + 5.08, 2)
+        # Snap sy to exact 2.54 mm KiCad schematic grid
+        sy = round(round(sy / 2.54) * 2.54, 2)
+        col_next_top_y[col] = round(sy + 0.5 * box_h + 10.16, 2)
+
         sym_uuid = uid()
         pin_uuids = "\n".join(f'    (pin "{pnum}" (uuid "{uid()}"))' for pnum, _ in seen_pnums)
         placed_syms.append(
             f'  (symbol (lib_id "{lib_name}") (at {sx:.2f} {sy:.2f} 0) (unit 1)\n'
-            f'    (in_bom yes) (on_board yes) (dnp no)\n'
+            f'    (in_bom {in_bom_tok}) (on_board yes) (dnp no)\n'
             f'    (uuid "{sym_uuid}")\n'
             f'    (property "Reference" "{ref}" (at {sx:.2f} {sy - 0.5*box_h - 1.5:.2f} 0) (effects (font (size 1.27 1.27))))\n'
             f'    (property "Value" "{val}" (at {sx:.2f} {sy + 0.5*box_h + 1.5:.2f} 0) (effects (font (size 1.1 1.1))))\n'
@@ -1035,7 +1114,6 @@ def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
             f'  )'
         )
 
-        # Orthogonal wire stub + net label on every active pin (remember KiCad sch Y is inverted vs symbol local Y: py_sch = sy - py_local)
         for p_i, (pnum, nname) in enumerate(seen_pnums):
             if not nname:
                 continue
@@ -1049,7 +1127,7 @@ def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
                 f'    (uuid "{uid()}")\n'
                 f'  )\n'
                 f'  (label "{nname}" (at {px_wire_end:.2f} {py_pin:.2f} 180)\n'
-                f'    (effects (font (size 0.95 0.95)) (justify right bottom))\n'
+                f'    (effects (font (size 0.90 0.90)) (justify right bottom))\n'
                 f'    (uuid "{uid()}")\n'
                 f'  )'
             )
@@ -1059,15 +1137,15 @@ def generate_full_kicad_schematic(b: CarrierPcbBuilder, out_sch: Path) -> None:
     syms_block = "\n".join(placed_syms)
     wires_block = "\n".join(wires_and_labels)
     sch_text = (
-        f'(kicad_sch (version 20230121) (generator "ar_fpv_carrier_builder_rev02")\n'
+        f'(kicad_sch (version 20230121) (generator "ar_fpv_carrier_builder_rev03")\n'
         f'  (uuid "{root_uuid}")\n'
-        f'  (paper "A1")\n'
+        f'  (paper "A0")\n'
         f'  (title_block\n'
-        f'    (title "WorldLock FPV — Orange Pi CM5 (RK3588S) 4-Layer Drone Carrier (Rev 0.2)")\n'
-        f'    (date "2026-12-27")\n'
-        f'    (rev "v0.2")\n'
+        f'    (title "WorldLock FPV — Orange Pi CM5 (RK3588S) Carrier + ICM-42688-P Nose IMU Panel (v0.3)")\n'
+        f'    (date "2026-12-29")\n'
+        f'    (rev "v0.3")\n'
         f'    (company "OBSERVA / AOS 5 V5.1 Mezzanine")\n'
-        f'    (comment 1 "Authentic Xunlong OPi CM5 V1.1 Pinout | Arducam 22P CSI0 | 8P SPI0 IMU | LM66200 Power Mux")\n'
+        f'    (comment 1 "Authentic Xunlong OPi CM5 V1.1 Pinout | Dual 22P CSI0+CSI1 | ICM-42688-P 1kHz SPI IMU | LM66200 Power Mux")\n'
         f'    (comment 2 "Stackup: JLC04161H-7628 4-Layer 1.6mm ENIG")\n'
         f'  )\n'
         f'  (lib_symbols\n{libs_block}\n  )\n'
@@ -1147,9 +1225,9 @@ def build_board() -> None:
     b.add_test_pad("TP1", "CAM_RST_3V3", 118.4, 92.2, "CAM_RST_N_3V3")
     b.add_test_pad("TP2", "CAM2_RST_3V3", 118.4, 90.6, "CAM2_RST_N_3V3")
 
-    # -Y North Auxiliary 22P 0.5mm MIPI CSI1 / DPHY0_RX Camera Port (J_CAM2, 0.0 mm PCB growth!)
+    # -Y North Auxiliary 22P 0.5mm MIPI CSI1 / DPHY0_RX Camera Port (J_CAM2, recessed inside Y=79.00 Edge.Cuts!)
     b.add_fpc_22p_05mm(
-        "J_CAM2", 102.70, 82.55, 180.0,
+        "J_CAM2", 102.70, 83.15, 180.0,
         {
             1: "GND", 2: "CSI1_D0N", 3: "CSI1_D0P", 4: "GND",
             5: "CSI1_D1N", 6: "CSI1_D1P", 7: "GND", 8: "CSI1_CLKN", 9: "CSI1_CLKP",
@@ -1222,7 +1300,7 @@ def build_board() -> None:
         {1: "+5V_BUCK", 2: "RTK_UART0_TX", 3: "RTK_UART0_RX", 4: "RTK_1PPS_3V3", 5: "GND", 6: "GND"},
         lcsc="C133065", mpn="SM06B-GHS-TB(LF)(SN)",
     )
-    b.add_two_pad_chip("0603", "C17", "100nF", 81.6, 107.6, 180.0, "+5V_BUCK", "GND", "C14663")
+    b.add_two_pad_chip("0603", "C17", "100nF", 81.6, 106.6, 180.0, "+5V_BUCK", "GND", "C14663")
     b.add_vbat_solder_pads("J_VBAT", 81.4, 112.0)
 
     # -Y North Bench USB-C OTG + Dual Ideal Diode Power Mux (U3 LM66200DRLR) + MASKROM Switch + Visible LEDs
@@ -1291,22 +1369,23 @@ def build_board() -> None:
     b.add_silk_label("sudo make fly", 100.0, 100.0, layer="F.SilkS", h=1.30)
     b.add_observa_logo(cx=119.1, cy=95.4, dx_d=2.20, layer="B.SilkS")
 
-    # Mandatory Safety & Port Disambiguation Legends on B.SilkS (pad-free coordinates!)
-    b.add_silk_label("VBAT+ 6S",  83.2, 109.1, layer="B.SilkS", h=0.82)
-    b.add_silk_label("GND-",      81.4, 115.3, layer="B.SilkS", h=0.82)
-    b.add_silk_label("WFB 5V",    75.8, 88.2,  layer="B.SilkS", h=0.82)
-    b.add_silk_label("RTK 5V",    75.8, 111.6, layer="B.SilkS", h=0.82)
-    b.add_silk_label("FC UART3",  90.2, 114.6, layer="B.SilkS", h=0.82)
-    b.add_silk_label("DBG",      100.6, 114.6, layer="B.SilkS", h=0.82)
-    b.add_silk_label("IMU 8P",   110.4, 114.6, layer="B.SilkS", h=0.82)
-    b.add_silk_label("CAM CSI0", 125.5, 90.4,  layer="B.SilkS", h=0.82)
-    b.add_silk_label("CAM2 CSI1", 98.8, 86.2,  layer="B.SilkS", h=0.80)
-    b.add_silk_label("MASKROM",  117.6, 88.6,  layer="B.SilkS", h=0.80)
+    # Mandatory Safety & Port Disambiguation Legends on B.SilkS (100% pad-free coordinates!)
+    b.add_silk_label("VBAT+ 6S",  83.2, 108.45, layer="B.SilkS", h=0.80)
+    b.add_silk_label("GND-",      81.4, 115.5,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("WFB 5V",    75.8, 88.2,   layer="B.SilkS", h=0.82)
+    b.add_silk_label("RTK 5V",    75.8, 111.6,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("FC UART3",  90.2, 114.6,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("DBG",      100.6, 114.6,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("IMU 8P",   110.4, 114.6,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("CAM CSI0", 125.5, 90.4,   layer="B.SilkS", h=0.82)
+    b.add_silk_label("CAM2",      93.1, 84.1,   layer="B.SilkS", h=0.80)
+    b.add_silk_label("CSI1",      93.1, 85.4,   layer="B.SilkS", h=0.80)
+    b.add_silk_label("MASKROM",  117.6, 88.6,   layer="B.SilkS", h=0.80)
 
     tag_lines = [
         ("OBSERVA · AIR NODE",        116.10, 0.86),
         ("RK3588S MULTIVIEW CARRIER", 117.35, 0.82),
-        ("REV 0.2 / 2026 · R. DOUGLAS", 118.60, 0.82),
+        ("REV 0.3 / 2026 · R. DOUGLAS", 118.60, 0.82),
     ]
     for txt, ty, fh in tag_lines:
         b.board.graphicItems.append(
@@ -1427,8 +1506,8 @@ def build_board() -> None:
         b.add_polyline("F.Cu", [sj_p, (sj_p[0], 80.82), vp], 0.15, p_net, router=router)
         b.add_via(vn[0], vn[1], n_net, size=0.45, drill=0.30, router=router)
         b.add_via(vp[0], vp[1], p_net, size=0.45, drill=0.30, router=router)
-        b.add_polyline("B.Cu", [vn, (round(xm_b - 0.17, 4), 80.75), (round(xm_b - 0.17, 4), 83.75), sc_n], 0.15, n_net, router=router)
-        b.add_polyline("B.Cu", [vp, (round(xm_b + 0.17, 4), 80.75), (round(xm_b + 0.17, 4), 83.75), sc_p], 0.15, p_net, router=router)
+        b.add_polyline("B.Cu", [vn, (round(xm_b - 0.17, 4), 80.75), (round(xm_b - 0.17, 4), 84.35), sc_n], 0.15, n_net, router=router)
+        b.add_polyline("B.Cu", [vp, (round(xm_b + 0.17, 4), 80.75), (round(xm_b + 0.17, 4), 84.35), sc_p], 0.15, p_net, router=router)
 
     # 5B. Coupled USB 2.0 High-Speed WFB_USB: JP3-13(DP)/15(DM) (F.Cu) -> 1 matched via pair -> D4 flow-through -> J_WFB (B.Cu)
     j3_dp = b.xun_pad_xy("JP3", 13)  # (73.356, 92.60) North
@@ -1665,14 +1744,14 @@ def build_board() -> None:
                 mp2_xy = b.pad_xy("J_CAM2", "MP2")
                 b.add_polyline("B.Cu", [(px, py), (96.05, py), mp2_xy], 0.18, "GND", router=router)
             else:
-                b.add_seg("B.Cu", (px, py), (px, 85.10), 0.18, "GND", router=router)
+                b.add_seg("B.Cu", (px, py), (px, 85.98), 0.18, "GND", router=router)
         elif pad.number == "17":  # CAM2_PWDN_3V3 -> North VIA at (104.80, 80.20)
             b.add_polyline("B.Cu", [(px, py), (px, 80.80), (104.80, 80.20)], 0.15, nname, router=router)
             b.add_via(104.80, 80.20, nname, size=0.45, drill=0.30, router=router)
             net_terminals[nname].append(("VIA", 104.80, 80.20))
-        elif pad.number == "18":  # CAM2_MCLK_24M -> South Y=85.55 then East B.Cu toward R27 Pad 1 (112.47, 84.40)
-            b.add_polyline("B.Cu", [(px, py), (px, 85.55), (110.40, 85.55)], 0.15, nname, router=router)
-            net_terminals[nname].append(("B.Cu", 110.40, 85.55))
+        elif pad.number == "18":  # CAM2_MCLK_24M -> South Y=85.98 (centered between J_CAM2 85.65 & SW1 86.325!)
+            b.add_polyline("B.Cu", [(px, py), (px, 85.98), (110.40, 85.98)], 0.15, nname, router=router)
+            net_terminals[nname].append(("B.Cu", 110.40, 85.98))
         elif pad.number == "20":  # CAM2_I2C6_SCL -> North VIA at (106.20, 80.20)
             b.add_polyline("B.Cu", [(px, py), (px, 80.80), (106.20, 80.20)], 0.15, nname, router=router)
             b.add_via(106.20, 80.20, nname, size=0.45, drill=0.30, router=router)
@@ -1681,9 +1760,9 @@ def build_board() -> None:
             b.add_polyline("B.Cu", [(px, py), (px, 80.40), (107.40, 80.20)], 0.15, nname, router=router)
             b.add_via(107.40, 80.20, nname, size=0.45, drill=0.30, router=router)
             net_terminals[nname].append(("VIA", 107.40, 80.20))
-        elif pad.number == "22":  # +3V3_SENS -> North Y=83.00 (between MP1 & Pin 22) then East B.Cu
-            b.add_polyline("B.Cu", [(px, py), (px, 83.00), (110.60, 83.00)], 0.28, nname, router=router)
-            net_terminals[nname].append(("B.Cu", 110.60, 83.00))
+        elif pad.number == "22":  # +3V3_SENS -> North Y=83.60 (between MP1 & Pin 22) then East B.Cu
+            b.add_polyline("B.Cu", [(px, py), (px, 83.60), (110.60, 83.60)], 0.28, nname, router=router)
+            net_terminals[nname].append(("B.Cu", 110.60, 83.60))
 
     # Pre-escape J_USBC outer GND pads A1B12 (West, 82.55) -> SH2 (West, 81.48) and B1A12 (East, 89.05) -> SH1 (East, 90.12)!
     usb_gnd_w = b.pad_xy("J_USBC", "A1B12")
@@ -1961,37 +2040,40 @@ def build_board() -> None:
     )
 
     # Local <2.2 mm decoupling + 10k CS pull-up + 33R MISO damping + Dual 3.3V / 1.98V Arducam XVS Trigger Tap
-    # All passive LCSC numbers reuse already-loaded carrier feeders ($0 extra passive feeder fees!)
-    b.add_two_pad_chip("0603", "C19", "100nF",    106.00, 72.55, 0.0,   "IMU_GND", "+3V3_IMU",     "C14663")
-    b.add_two_pad_chip("0603", "C20", "100nF",    102.20, 69.95, 180.0, "IMU_GND", "+3V3_IMU",     "C14663")
-    b.add_two_pad_chip("0603", "C21", "10uF",     102.20, 71.55, 180.0, "IMU_GND", "+3V3_IMU",     "C19702")
-    b.add_two_pad_chip("0603", "R22", "10.0k_1%", 102.20, 67.20, 180.0, "+3V3_IMU", "IMU_CS_N",    "C25804")
-    b.add_two_pad_chip("0603", "R23", "33R",      110.10, 66.90, 90.0,  "IMU_SDO_RAW", "IMU_MISO", "C23140")
-    b.add_two_pad_chip("0603", "R24", "33R",      110.10, 69.20, 180.0, "IMU_FSYNC", "IMU_FSIN_3V3", "C23140")
-    b.add_two_pad_chip("0603", "R25", "10.0k_1%", 110.10, 70.75, 180.0, "IMU_FSYNC", "IMU_FSIN_1V8", "C25804")
-    b.add_two_pad_chip("0603", "R26", "15k_COMP", 110.10, 72.30, 0.0,   "IMU_GND",   "IMU_FSIN_1V8", "C22809")
+    # Placed at dx = +-3.30 mm so EVERY pad & body clears MH5..MH8 (+-6.80 mm) by >= 2.32..2.70 mm (even Ø5.0mm DIN 125 washers fit!)
+    b.add_two_pad_chip("0603", "C19", "100nF",    IMU_CX,        72.15, 180.0, "IMU_GND",     "+3V3_IMU",     "C14663")
+    b.add_two_pad_chip("0603", "C20", "100nF",    IMU_CX - 3.30, 69.50, 180.0, "IMU_GND",     "+3V3_IMU",     "C14663")
+    b.add_two_pad_chip("0603", "C21", "10uF",     IMU_CX - 3.30, 71.20, 180.0, "IMU_GND",     "+3V3_IMU",     "C19702")
+    b.add_two_pad_chip("0603", "R22", "10.0k_1%", IMU_CX - 3.30, 67.30, 180.0, "+3V3_IMU",    "IMU_CS_N",     "C25804")
+    b.add_two_pad_chip("0603", "R23", "33R",      IMU_CX + 3.30, 67.10, 180.0, "IMU_SDO_RAW", "IMU_MISO",     "C23140")
+    b.add_two_pad_chip("0603", "R24", "33R",      IMU_CX + 3.30, 68.75, 180.0, "IMU_FSYNC",   "IMU_FSIN_3V3", "C23140")
+    b.add_two_pad_chip("0603", "R25", "10.0k_1%", IMU_CX + 3.30, 70.35, 180.0, "IMU_FSYNC",   "IMU_FSIN_1V8", "C25804")
+    b.add_two_pad_chip("0603", "R26", "15k_COMP", IMU_CX + 3.30, 71.95, 0.0,   "IMU_GND",     "IMU_FSIN_1V8", "C22809")
 
-    b.add_fsync_solder_pads("J_FSYNC", 105.40, 74.70, "IMU_FSIN_3V3", "IMU_FSIN_1V8", "IMU_GND")
+    b.add_fsync_solder_pads("J_FSYNC", IMU_CX, 74.55, "IMU_FSIN_3V3", "IMU_FSIN_1V8", "IMU_GND")
 
-    # Silkscreen legends on IMU satellite (F.SilkS + B.SilkS, all >= 0.80 mm height!)
-    b.add_silk_label("NOSE IMU 1kHz", IMU_CX, 65.50, layer="F.SilkS", h=0.82)
-    b.add_silk_label("ICM-42688-P",   IMU_CX, 69.20, layer="F.SilkS", h=0.82)
-    b.add_silk_label("+Y^  +X>",      IMU_CX, 72.60, layer="F.SilkS", h=0.80)
-    b.add_silk_label("IMU 8P",        IMU_CX, 63.75, layer="B.SilkS", h=0.80)
-    b.add_silk_label("XVS",           101.85, 74.70, layer="B.SilkS", h=0.80)
+    # Silkscreen legends on IMU satellite: F.SilkS ID on housing-datum side + true DS-000347 MEMS axis legend on visible B.SilkS!
+    # Viewing B.Cu/B.SilkS directly (J_IMU2 at Top/North, U4 Pin 1 at Top-Left): +Y_imu = UP (North), +X_imu = RIGHT, +Z_imu = OUT!
+    b.add_silk_label("NOSE IMU 1kHz", IMU_CX,        65.50, layer="F.SilkS", h=0.82)
+    b.add_silk_label("ICM-42688-P",   IMU_CX,        69.20, layer="F.SilkS", h=0.82)
+    b.add_silk_label("IMU 8P",        IMU_CX,        63.80, layer="B.SilkS", h=0.80)
+    b.add_silk_label("+Y^  +X>",      IMU_CX,        65.30, layer="B.SilkS", h=0.80)
+    b.add_silk_label("XVS",           IMU_CX - 3.60, 74.55, layer="B.SilkS", h=0.80)
 
-    # Route Sub-Board 2 cleanly inside its isolated 18.6 x 19.0 mm 3-layer router!
+    # Route Sub-Board 2 strictly on In2.Cu + B.Cu (ZERO signal traces on F.Cu clamped against CNC aluminum housing,
+    # ZERO traces/vias under U4 MEMS body on B.Cu, and >= 2.25 mm screw-head clearance around MH5..MH8)!
     imu_x0, imu_y0 = IMU_CX - IMU_W / 2.0, IMU_CY - IMU_H / 2.0
     imu_router = GridRouter3Layer(imu_x0, imu_y0, IMU_W, IMU_H, step=0.15)
-    imu_refs = {"MH5", "MH6", "MH7", "MH8", "J_IMU2", "U4", "C19", "C20", "C21", "R22", "R23", "R24", "R25", "R26", "J_FSYNC"}
+    imu_refs = ("MH5", "MH6", "MH7", "MH8", "U4", "C19", "C20", "C21", "R22", "R23", "R24", "R25", "R26", "J_FSYNC", "J_IMU2")
     imu_terms: Dict[str, List[Tuple[str, float, float]]] = defaultdict(list)
 
     for ref in imu_refs:
         fp = b.footprints[ref]
         if ref.startswith("MH"):
             imu_router.holes.append(("", fp.position.X, fp.position.Y, 1.15))
-            for lyr in imu_router.LAYERS:
-                imu_router.obs[lyr].append(("", "circ", (fp.position.X, fp.position.Y, 1.30)))
+            imu_router.obs["B.Cu"].append(("", "circ", (fp.position.X, fp.position.Y, 2.18)))
+            imu_router.obs["In2.Cu"].append(("", "circ", (fp.position.X, fp.position.Y, 1.45)))
+            imu_router.obs["F.Cu"].append(("", "circ", (fp.position.X, fp.position.Y, 1.45)))
             continue
         for pad in fp.pads:
             if "B.Cu" not in pad.layers and "F.Cu" not in pad.layers:
@@ -2003,11 +2085,14 @@ def build_board() -> None:
             if nname and nname != "IMU_GND":
                 imu_terms[nname].append((fp.layer, px, py))
 
-    # Direct ultra-short local B.Cu ties for U4 GND (Pins 6 & 7 -> local IMU_GND via) & VDD/VDDIO decoupling
+    # Block B.Cu traces and all vias directly underneath U4's inner MEMS die cavity (DS-000347 / AN-000394 stress rule)
+    imu_router.add_rect("B.Cu", "__U4_MEMS_KEEPOUT__", IMU_CX, 69.20, 0.55, 0.28)
+
+    # Direct ultra-short local B.Cu ties for U4 GND (Pins 6 & 7 -> local IMU_GND via on West side aligned with C19 GND!)
     u4_p6 = b.pad_xy("U4", "6")
     u4_p7 = b.pad_xy("U4", "7")
-    b.add_polyline("B.Cu", [u4_p7, u4_p6, (106.00, 71.45)], 0.20, "IMU_GND", router=imu_router)
-    b.add_via(106.00, 71.45, "IMU_GND", size=0.45, drill=0.30, router=imu_router)
+    b.add_polyline("B.Cu", [u4_p6, u4_p7, (IMU_CX - 0.50, 71.05)], 0.20, "IMU_GND", router=imu_router)
+    b.add_via(IMU_CX - 0.50, 71.05, "IMU_GND", size=0.45, drill=0.30, router=imu_router)
 
     # Precompute halos on Sub-Board 2 so fine-pitch 0.50 mm LGA-14 pads never block neighbors
     imu_l2i = {l: i for i, l in enumerate(imu_router.LAYERS)}
@@ -2041,18 +2126,18 @@ def build_board() -> None:
     for inet, iw in imu_route_order:
         segs, vias = imu_router.route_tree(
             inet, imu_terms[inet], width=iw, via_size=0.45, via_drill=0.30,
-            halo_cost=imu_tot_halo - imu_net_halo[inet], allowed_layers=(0, 2),
+            halo_cost=imu_tot_halo - imu_net_halo[inet], allowed_layers=(1, 2),
         )
         for lyr, p0, p1 in segs:
             b.add_seg(lyr, p0, p1, iw, inet)
         for vx, vy in vias:
             b.add_via(vx, vy, inet, size=0.45, drill=0.30)
 
-    # Stitch Sub-Board 2 IMU_GND pours across all 4 layers
+    # Stitch Sub-Board 2 IMU_GND pours across all 4 layers (relative to IMU_CX!)
     blk_ig, via_blk_ig = imu_router._build_blocked_masks("IMU_GND", trace_r=0.10, via_r=0.23, via_drill_r=0.15, clearance=0.22)
     for igx, igy in [
-        (98.2, 58.6), (113.8, 58.6), (98.2, 69.0), (113.8, 69.0),
-        (101.6, 74.6), (109.2, 74.6), (104.2, 65.0), (108.0, 65.0),
+        (IMU_CX - 7.8, 58.6), (IMU_CX + 7.8, 58.6), (IMU_CX - 7.8, 69.0), (IMU_CX + 7.8, 69.0),
+        (IMU_CX - 4.4, 74.6), (IMU_CX + 4.4, 74.6), (IMU_CX - 1.8, 65.0), (IMU_CX + 2.0, 65.0),
     ]:
         ix, iy = imu_router.world_to_idx(igx, igy)
         if not via_blk_ig[ix, iy] and all(not blk_ig[l_i, ix, iy] for l_i in range(3)):
@@ -2202,7 +2287,7 @@ def build_board() -> None:
         )
 
     generate_full_kicad_schematic(b, OUT_SCH)
-    print(f"Generated Rev 0.2 {OUT_PCB} & {OUT_SCH} ({len(b.footprints)} footprints, {len(b.nets)-1} nets, {len(b.board.traceItems)} trace/via items)")
+    print(f"Generated Rev 0.3 {OUT_PCB} & {OUT_SCH} ({len(b.footprints)} footprints, {len(b.nets)-1} nets, {len(b.board.traceItems)} trace/via items)")
 
 
 if __name__ == "__main__":

@@ -108,8 +108,8 @@
       "package": "SOT-23-5",
       "qty": 1,
       "drop_in_alternatives": [
-        {"mpn": "LP5907MFX-3.3/NOPB", "lcsc_part": "C80670", "note": "Pin-compatible 250mA <15uVrms SOT-23-5 LDO (single-camera configuration)"},
-        {"mpn": "TPS7A2033PDBVR", "lcsc_part": "C2876037", "note": "Pin-compatible 300mA 7uVrms SOT-23-5 LDO"}
+        {"mpn": "AP2112K-3.3TRG1", "lcsc_part": "C51118", "note": "Pin-identical 600mA low-noise CMOS SOT-23-5 3.3V LDO (full dual-camera + IMU headroom)"},
+        {"mpn": "ME6211C33M5G-N", "lcsc_part": "C82942", "note": "Pin-identical 500mA low-noise CMOS SOT-23-5 3.3V LDO (full dual-camera + IMU headroom)"}
       ]
     },
     {

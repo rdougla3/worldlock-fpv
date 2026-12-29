@@ -89,11 +89,11 @@ IMU_HOLE_X_MM = 6.80               # MH5..MH8 at X = +-6.80 mm (13.60 mm pitch)
 IMU_HOLE_Y_TOP_MM = Y_IMU_OFFSET_MM + 1.20   # +3.90 mm
 IMU_HOLE_Y_BOT_MM = Y_IMU_OFFSET_MM - 7.00   # -4.30 mm
 
-# Housing Structural Envelope (Z = 0.00 Rear IMU Datum -> Z = 29.20 Front Crash Bezel Rim)
-Z_TRUNNION_STRAIGHT_MM = 12.60     # Z = 0.00 .. 12.60 pure straight 20 mm AOS 5 V5.1 cage trunnion (0 side notches!)
-Z_BULKHEAD_START_MM = 25.60        # Z = 12.60 .. 25.60 (dZ = 13.00 mm > 11.66 mm dX -> 41.9 deg < 45 deg gusset!)
-Z_CAM_SEAT_MM = 27.00              # Camera PCB back face seats at Z = 27.00 mm
-Z_BEZEL_TOP_MM = 29.20             # 2.20 mm continuous 360-deg front perimeter bumper lip around 38x38 PCB
+# Housing Structural Envelope (Z = 0.00 Rear IMU Datum -> Z = 31.20 Front Crash Bezel Rim)
+Z_TRUNNION_STRAIGHT_MM = 12.80     # Z = 0.00 .. 12.80 pure straight 20 mm AOS 5 V5.1 cage trunnion (clears Z<=12.57 cage plates!)
+Z_BULKHEAD_START_MM = 24.60        # Z = 12.80 .. 24.60 (dZ = 11.80 mm > 11.60 mm dX -> 44.5 deg < 45 deg support-free gusset!)
+Z_CAM_SEAT_MM = 29.00              # Camera PCB back face seats at Z = 29.00 mm (4.40 mm full-width bulkhead for 100% enclosed M2 bosses!)
+Z_BEZEL_TOP_MM = 31.20             # 2.20 mm continuous 360-deg front perimeter bumper lip around 38x38 PCB
 FRONT_OUTER_XY_MM = 43.20          # >= 2.40 mm bezel wall + >= 3.00 mm radial boss wall around 34x34 M2!
 FRONT_CORNER_R_MM = 4.00
 TRUNNION_Y_MIN_MM = -13.60         # Encloses vertical 13.0x3.0 mm FPC tunnel (Y in [-10.8..-7.8]) with 2.80 mm solid wall!
@@ -205,43 +205,45 @@ def build_housing(process: str) -> Tuple[object, List[Tuple[float, float, float]
                 RectangleRounded(cam_pocket_xy, cam_pocket_xy, 0.40)
         extrude(amount=Z_BEZEL_TOP_MM - Z_CAM_SEAT_MM + 0.5, mode=Mode.SUBTRACT)
 
-        # 5. Central Camera Rear-SMD & 22P FPC Connector Relief Pocket (Z = 24.40 .. 27.00 mm, R=2.20 mm)
+        # 5. Central Camera Rear-SMD & 22P FPC Connector Relief Pocket (Z = Z_CAM_SEAT_MM - 2.60 .. Z_CAM_SEAT_MM, R=2.20 mm)
         #    Covers Y in [-13.20, +11.60] so the rear 22-pin FPC housing at Y=-9.0 (-11.4..-6.6) clears by >1.8 mm!
-        with BuildSketch(Plane.XY.offset(24.40)):
+        with BuildSketch(Plane.XY.offset(Z_CAM_SEAT_MM - 2.60)):
             with Locations((0.0, -0.80)):
                 RectangleRounded(23.00, 24.80, 2.20)
-        extrude(amount=Z_CAM_SEAT_MM - 24.40 + 0.2, mode=Mode.SUBTRACT)
+        extrude(amount=2.80, mode=Mode.SUBTRACT)
 
-        # 6. Deep Box-Section Weight-Relief Core Chamber (Z = 3.20 .. 24.60 mm, upward-open +Z floor = 0% overhang!)
-        #    Preserves solid 3.20 mm monolithic backplate behind U4 IMU + thick box-beam sidewalls!
-        with BuildSketch(Plane.XY.offset(3.20)):
+        # 6. Deep Box-Section Weight-Relief Core Chamber (Z = 6.00 .. Z_CAM_SEAT_MM, upward-open +Z floor = 0% overhang!)
+        #    7.20 mm X-width (|X|<=3.60 mm) & Z>=6.00 mm floor preserves >=2.14 mm solid walls around all 4 rear IMU M2 bores
+        #    (Z=0..4.20), all 4 side AOS 5 V5.1 cage M2 bores (|X|>=5.74..5.80), and the Y in [-10.80,-7.80] FPC conduit!
+        with BuildSketch(Plane.XY.offset(6.00)):
             with Locations((0.0, +0.40)):
-                RectangleRounded(12.20 if is_cnc else 11.00, 13.00, 2.20)
-        extrude(amount=Z_CAM_SEAT_MM - 3.20 + 0.2, mode=Mode.SUBTRACT)
+                RectangleRounded(7.20, 12.00, 1.80)
+        extrude(amount=Z_CAM_SEAT_MM - 6.00 + 0.2, mode=Mode.SUBTRACT)
 
-        # 7. Vertical 22-Pin MIPI FPC Ribbon (11.5 mm wide) & XVS Wire Pass-Through Conduit (Z = 0.00 .. 27.00 mm)
+        # 7. Vertical 22-Pin MIPI FPC Ribbon (11.5 mm wide) & XVS Wire Pass-Through Conduit (Z = 0.00 .. Z_CAM_SEAT_MM)
         #    Exits perpendicular through the flat Z=0.00 rear trunnion base (Y in [-10.80, -7.80], >=2.80 mm walls, 0 knife edges!)
         with BuildSketch(Plane.XY.offset(-0.5)):
             with Locations((0.0, -9.30)):
                 RectangleRounded(13.20, 3.00, 1.20)
         extrude(amount=Z_CAM_SEAT_MM + 1.0, mode=Mode.SUBTRACT)
 
-        # 8. CNC Billet Weight-Relief Pockets on Bulkhead Webs (CNC only; R=1.6 mm endmill radii, >=3.8 mm outer wall!)
+        # 8. CNC Billet Weight-Relief Pockets on Bulkhead Webs (CNC only; R=1.25 mm endmill radii, >=2.00 mm web to all cavities!)
         if is_cnc:
             with BuildSketch(Plane.XY.offset(Z_CAM_SEAT_MM)):
-                with Locations((0.0, +14.60)):
-                    RectangleRounded(18.00, 3.40, 1.60)
+                with Locations((0.0, +14.90)):
+                    RectangleRounded(15.00, 2.60, 1.25)
                 for sx_p in (-1.0, +1.0):
-                    with Locations((sx_p * 14.20, 0.0)):
-                        RectangleRounded(3.40, 18.00, 1.60)
-            extrude(amount=-3.40, mode=Mode.SUBTRACT)
+                    with Locations((sx_p * 14.80, 0.0)):
+                        RectangleRounded(2.60, 14.00, 1.25)
+            extrude(amount=-3.00, mode=Mode.SUBTRACT)
 
-        # 9. Subtract 4x Primary 34.0x34.0 mm Camera M2 Mounting Bores (from Z = 27.00 down to Z = 20.60)
+        # 9. Subtract 4x Primary 34.0x34.0 mm Camera M2 Mounting Bores (Z = 24.40 .. 29.00: 4.60 mm depth for 3.90 mm M2x6 protrusion,
+        #    staying above Z_BULKHEAD_START_MM = 24.60 / 24.40 with >=3.00 mm 3DP & >=3.80 mm CNC wall along 100% of bore depth!)
         if is_cnc:
-            with Locations([(x, y, 20.60) for x, y in cam_34_pts]):
+            with Locations([(x, y, Z_CAM_SEAT_MM - 4.60) for x, y in cam_34_pts]):
                 Cylinder(
                     radius=0.5 * M2_CNC_TAP_DIA_MM,
-                    height=Z_CAM_SEAT_MM - 20.60 + 0.2,
+                    height=4.80,
                     align=(Align.CENTER, Align.CENTER, Align.MIN),
                     mode=Mode.SUBTRACT,
                 )
@@ -253,10 +255,10 @@ def build_housing(process: str) -> Tuple[object, List[Tuple[float, float, float]
                     align=(Align.CENTER, Align.CENTER, Align.MIN),
                     mode=Mode.SUBTRACT,
                 )
-            with Locations([(x, y, 20.40) for x, y in cam_34_pts]):
+            with Locations([(x, y, Z_CAM_SEAT_MM - 4.60) for x, y in cam_34_pts]):
                 Cylinder(
                     radius=1.00,
-                    height=Z_CAM_SEAT_MM - 20.40,
+                    height=4.80,
                     align=(Align.CENTER, Align.CENTER, Align.MIN),
                     mode=Mode.SUBTRACT,
                 )
@@ -276,9 +278,12 @@ def build_housing(process: str) -> Tuple[object, List[Tuple[float, float, float]
         solid_out = solid_out - sc
 
     cam_r_chk = 0.5 * (M2_CNC_TAP_DIA_MM if is_cnc else M2_HEATSET_INS_DIA_MM)
+    cam_tip_r = 0.5 * M2_CNC_TAP_DIA_MM if is_cnc else 1.00
+    # Probe full bore depth across top, mid, and bottom of ALL vertical M2 bores (camera + rear IMU)!
     holes_for_ligament = (
-        [(x, y, cam_r_chk, Z_CAM_SEAT_MM - 1.0) for x, y in cam_34_pts]
-        + [(x, y, 0.5 * imu_bore_d, 2.0) for x, y in imu_pts]
+        [(x, y, cam_r_chk, z_p) for x, y in cam_34_pts for z_p in (Z_CAM_SEAT_MM - 0.5, Z_CAM_SEAT_MM - 2.2, Z_CAM_SEAT_MM - 4.1)]
+        + [(x, y, cam_tip_r, Z_CAM_SEAT_MM - 4.5) for x, y in cam_34_pts]
+        + [(x, y, 0.5 * imu_bore_d, z_p) for x, y in imu_pts for z_p in (0.6, 2.1, 3.9)]
     )
     return solid_out, holes_for_ligament
 

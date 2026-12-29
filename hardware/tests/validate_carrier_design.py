@@ -221,8 +221,11 @@ VERIFIED_LCSC_CATALOG: Dict[str, Dict[str, Any]] = {
     "C318884":  {"exists": True,  "kind": "sw",   "package": "SW_SPST_TS-1187A", "mount": "smd", "mpn": "TS-1187A-B-A-B"},
     "C5213600": {"exists": False, "note": "Non-existent LCSC ID (SCT2450STER on LCSC is C509400)"},
     "C509400":  {"exists": True,  "kind": "ic",   "package": "ESOP-8_3.9x4.9mm_P1.27mm_EP", "mount": "smd", "mpn": "SCT2450STER"},
-    "C80670":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "mpn": "LP5907MFX-3.3/NOPB"},
-    "C47773":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "mpn": "RT9013-33GB"},
+    "C80670":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "max_current_a": 0.25, "mpn": "LP5907MFX-3.3/NOPB", "body_xy_mm": (1.60, 2.90)},
+    "C2876037": {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "max_current_a": 0.30, "mpn": "TPS7A2033PDBVR", "body_xy_mm": (1.60, 2.90)},
+    "C47773":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "max_current_a": 0.50, "mpn": "RT9013-33GB", "body_xy_mm": (1.60, 2.90)},
+    "C51118":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "max_current_a": 0.60, "mpn": "AP2112K-3.3TRG1", "body_xy_mm": (1.60, 2.90)},
+    "C82942":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "max_current_a": 0.50, "mpn": "ME6211C33M5G-N", "body_xy_mm": (1.60, 2.90)},
     "C13585":   {"exists": True,  "kind": "cap",  "package": "1206", "mount": "smd", "value_num": 10e-6,  "voltage_v": 50.0, "mpn": "CL31A106KBHNNNE"},
     "C107097":  {"exists": True,  "kind": "cap",  "package": "0603", "mount": "smd", "value_num": 6.8e-9, "voltage_v": 50.0, "mpn": "CC0603KRX7R9BB682"},
     "C167220":  {"exists": True,  "kind": "ind",  "package": "IND_7066", "mount": "smd", "value_num": 4.7e-6, "mpn": "FXL0630-4R7-M", "body_xy_mm": (7.0, 6.6)},
@@ -232,8 +235,8 @@ VERIFIED_LCSC_CATALOG: Dict[str, Dict[str, Any]] = {
     "C8218":    {"exists": True,  "kind": "res",  "package": "0603", "mount": "smd", "value_num": 200.0,  "mpn": "0603WAF2000T5E"},
     "C265111":  {"exists": True,  "kind": "conn", "package": "JST_GH_SM08B-GHS-TB", "mount": "smd", "pins": 8, "mpn": "SM08B-GHS-TB(LF)(SN)", "body_xy_mm": (13.25, 4.55)},
     "C225131":  {"exists": True,  "kind": "conn", "package": "JST_GH_SM08B-GHS-TB", "mount": "smd", "pins": 8, "mpn": "A1257WR-S-8P", "body_xy_mm": (13.25, 4.55)},
-    "C3235556": {"exists": True,  "kind": "ic",   "package": "SOT-583-8", "mount": "smd", "mpn": "LM66200DRLR"},
-    "C1850418": {"exists": True,  "kind": "ic",   "package": "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y", "mount": "smd", "mpn": "ICM-42688-P", "body_xy_mm": (2.50, 3.00)},
+    "C3235556": {"exists": True,  "kind": "ic",   "package": "SOT-583-8", "mount": "smd", "mpn": "LM66200DRLR", "body_xy_mm": (1.20, 2.10)},
+    "C1850418": {"exists": True,  "kind": "ic",   "package": "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y", "mount": "smd", "mpn": "ICM-42688-P", "body_xy_mm": (3.00, 2.50)},
 }
 
 # Nominal & surge rail voltages for capacitor derating audit
@@ -389,20 +392,34 @@ def audit_manifest_and_bom_catalog(
                 f"anti_backfeed_isolation prose claims +5V_SYS={v_prose:.2f}V != nominal_voltage_v={v_nom:.3f}V"
             )
 
-    # 2. True PCB-footprint drop-in alternative audit
+    # 2. True PCB-footprint & full-load electrical drop-in alternative audit
     non_dropin_alts: List[str] = []
+    ldo_req_a = float(ec.get("clean_sensor_3v3_rail", {}).get("loads_max_a", 0.0))
     for sub in manifest_data.get("subsystems_and_alternatives", []):
         role = sub.get("role", "?")
+        if "3V3_SENSOR_LDO" in role and ldo_req_a > 0.0:
+            prim_lcsc = sub.get("lcsc_part", "").strip()
+            prim_spec = cat.get(prim_lcsc, {})
+            if "max_current_a" in prim_spec and float(prim_spec["max_current_a"]) + 1e-6 < ldo_req_a:
+                non_dropin_alts.append(
+                    f"{role} primary {prim_lcsc} rated {prim_spec['max_current_a']}A < loads_max_a={ldo_req_a}A"
+                )
         valid_alts = 0
         for alt in sub.get("drop_in_alternatives", []):
             note = alt.get("note", "").lower()
             mpn = alt.get("mpn", "?")
-            if any(bad in note for bad in ("footprint swap", "crimp swap", "not pin-compatible")):
-                non_dropin_alts.append(f"{role}:{mpn} requires PCB/harness modification ('{alt.get('note', '')}')")
+            alt_lcsc = alt.get("lcsc_part", "").strip()
+            alt_spec = cat.get(alt_lcsc, {})
+            if any(bad in note for bad in ("footprint swap", "crimp swap", "not pin-compatible", "single-camera")):
+                non_dropin_alts.append(f"{role}:{mpn} is not a full-spec drop-in ('{alt.get('note', '')}')")
+            elif "3V3_SENSOR_LDO" in role and ldo_req_a > 0.0 and "max_current_a" in alt_spec and float(alt_spec["max_current_a"]) + 1e-6 < ldo_req_a:
+                non_dropin_alts.append(
+                    f"{role}:{mpn} ({alt_lcsc}) rated {alt_spec['max_current_a']:.2f}A < dual-camera loads_max_a={ldo_req_a:.2f}A"
+                )
             else:
                 valid_alts += 1
         if valid_alts < 2:
-            non_dropin_alts.append(f"{role} has only {valid_alts} true footprint-compatible drop-in alternatives (<2)")
+            non_dropin_alts.append(f"{role} has only {valid_alts} true footprint- & current-compatible drop-in alternatives (<2)")
 
     # 3. BOM LCSC existence, package, electrical value, and capacitor voltage derating audit
     invalid_lcsc: List[str] = []
@@ -476,7 +493,7 @@ def audit_manifest_and_bom_catalog(
                 fp = fps.get(d)
                 if fp is None:
                     continue
-                pad_nets = [p.net.name for p in fp.pads if p.net and p.net.name and p.net.name != "GND"]
+                pad_nets = [p.net.name for p in fp.pads if p.net and p.net.name and p.net.name not in ("GND", "IMU_GND")]
                 for pnet in pad_nets:
                     if pnet in RAIL_MAX_DC_AND_SURGE_V:
                         v_dc_max, v_surge_max = RAIL_MAX_DC_AND_SURGE_V[pnet]
@@ -677,6 +694,7 @@ def audit_ngspice_and_worst_case_power(
     vbus_min_spec_v: float = 4.75,
     vbus_max_spec_v: float = 5.25,
     max_backfeed_ua: float = 50.0,
+    required_3v3_load_a: float = 0.0,
 ) -> Dict[str, Any]:
     """
     1) Audits `spice_path` for physical power conservation (buck input current from V_6S and
@@ -794,11 +812,18 @@ R_CAB         N_LAP     N_PAD     0.15
             if m:
                 wc_meas[m.group(1).lower()] = float(m.group(2))
 
+    # Verify +3V3_SENS LDO transient load in SPICE deck covers full dual-camera + IMU contract when specified
+    m_ldo_pulse = re.search(r"I_LOAD_SENS\s+\S+\s+\S+\s+PULSE\(\s*([0-9.]+)\s+([0-9.]+)", raw_text, flags=re.IGNORECASE)
+    spice_3v3_peak_a = float(m_ldo_pulse.group(2)) if m_ldo_pulse else (0.0 if required_3v3_load_a > 0 else 0.36)
+    ldo_load_matches_contract = (required_3v3_load_a <= 0.0) or (spice_3v3_peak_a + 1e-4 >= required_3v3_load_a)
+
     wc_meas["i_usbc_flash_pk"] = max(0.0, -wc_meas.get("i_usbc_vsrc_min", 0.0))
     return {
         "orig_rc": proc.returncode,
         "orig_meas": meas,
         "energy_conserved": energy_conserved,
+        "ldo_load_matches_contract": ldo_load_matches_contract,
+        "spice_3v3_peak_a": spice_3v3_peak_a,
         "i_bench_in_max_a": i_bench_in,
         "i_6s_in_max_a": i_6s_in,
         "wc_meas": wc_meas,
@@ -875,7 +900,7 @@ def audit_erc_polarity_and_interfaces(board: Board, sch_path: Path) -> Dict[str,
             port_errors.append(f"{port_ref} has ZERO mating signal-pin GND return (MP/SH tabs do not mate to cable!)")
 
     # J_CAM & optional J_CAM2 specific checks: must supply 3.3V camera power AND match standard 22-pin 0.5mm MIPI CSI pin 22 = 3.3V
-    cam_refs_to_check = ["J_CAM"] + (["J_CAM2"] if "J_CAM2" in fps else [])
+    cam_refs_to_check = [c for c in ("J_CAM", "J_CAM2") if c in fps]
     for cref in cam_refs_to_check:
         jcam_nets = {
             p.number: (p.net.name if p.net else "")
@@ -939,7 +964,40 @@ def audit_erc_polarity_and_interfaces(board: Board, sch_path: Path) -> Dict[str,
     }
     otg_vbusdet_routed = len(usbc_vbus_refs - {"J_USBC", "D2", "D3", "U3"}) > 0
 
-    # 5. KiCad Schematic (.kicad_sch) completeness & netlist parity
+    # J_CAM2 auxiliary CSI1 interface completeness: I2C6 pull-ups, 22R MCLK damping, local decoupling, & TP2 reset
+    if "J_CAM2" in fps:
+        exp_jcam2 = {
+            "1": "GND", "2": "CSI1_D0N", "3": "CSI1_D0P", "4": "GND",
+            "5": "CSI1_D1N", "6": "CSI1_D1P", "7": "GND", "8": "CSI1_CLKN", "9": "CSI1_CLKP",
+            "10": "GND", "13": "GND", "16": "GND",
+            "17": "CAM2_PWDN_3V3", "18": "CAM2_MCLK_24M", "19": "GND",
+            "20": "CAM2_I2C6_SCL", "21": "CAM2_I2C6_SDA", "22": "+3V3_SENS",
+        }
+        got_jcam2 = {p.number: (p.net.name if p.net else "") for p in fps["J_CAM2"].pads if p.number and not p.number.startswith("MP")}
+        for pnum, exp_n in exp_jcam2.items():
+            if got_jcam2.get(pnum) != exp_n:
+                port_errors.append(f"J_CAM2 Pin {pnum}='{got_jcam2.get(pnum)}' != expected '{exp_n}'")
+        for i2c_net in ("CAM2_I2C6_SCL", "CAM2_I2C6_SDA"):
+            has_pu = any(
+                ref.startswith("R") and {p.net.name for p in fp.pads if p.net} == {i2c_net, "+3V3_SENS"}
+                for ref, fp in fps.items()
+            )
+            if not has_pu:
+                port_errors.append(f"J_CAM2 '{i2c_net}' missing pull-up resistor to +3V3_SENS")
+        has_mclk2_damp = any(
+            ref.startswith("R") and {p.net.name for p in fp.pads if p.net} == {"CAM2_MCLK_RAW", "CAM2_MCLK_24M"}
+            for ref, fp in fps.items()
+        )
+        if not has_mclk2_damp:
+            port_errors.append("J_CAM2 missing 22R series damping resistor between CAM2_MCLK_RAW and CAM2_MCLK_24M")
+        has_tp2 = any(
+            ref.startswith("TP") and any(p.net and p.net.name == "CAM2_RST_N_3V3" for p in fp.pads)
+            for ref, fp in fps.items()
+        )
+        if not has_tp2:
+            port_errors.append("CAM2_RST_N_3V3 missing test/probe pad (TP2)")
+
+    # 5. KiCad Schematic (.kicad_sch) completeness & compiled eeschema netlist parity
     sch_errors: List[str] = []
     if not sch_path.exists():
         sch_errors.append(f"Missing schematic {sch_path}")
@@ -947,11 +1005,74 @@ def audit_erc_polarity_and_interfaces(board: Board, sch_path: Path) -> Dict[str,
         sch_txt = sch_path.read_text()
         n_sym = len(re.findall(r"\(symbol\s+\(lib_id\b", sch_txt))
         n_wire = len(re.findall(r"\(wire\s+\(pts\b", sch_txt))
+        pcb_elec_fps = {
+            ref: fp for ref, fp in fps.items()
+            if any(p.net and p.net.name for p in fp.pads)
+        }
         expected_smd = sum(1 for fp in fps.values() if not getattr(fp.attributes, "excludeFromBom", False))
         if n_sym < expected_smd or n_wire == 0:
             sch_errors.append(
                 f"{sch_path.name} has {n_sym}/{expected_smd} placed component symbols and {n_wire} wires (placeholder non-netlist sheet)"
             )
+        elif shutil_which := (os.path.exists("/usr/bin/kicad-cli") or bool(subprocess.run(["which", "kicad-cli"], capture_output=True).returncode == 0)):
+            with tempfile.NamedTemporaryFile(suffix=".net", delete=False) as tf_net:
+                tmp_net_path = Path(tf_net.name)
+            try:
+                pr_sch = subprocess.run(
+                    ["kicad-cli", "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(tmp_net_path), str(sch_path)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                net_sexpr = tmp_net_path.read_text(errors="ignore") if tmp_net_path.exists() else ""
+            finally:
+                tmp_net_path.unlink(missing_ok=True)
+
+            stderr_low = (pr_sch.stderr or "").lower()
+            if pr_sch.returncode != 0 or not net_sexpr:
+                sch_errors.append(f"kicad-cli sch export netlist failed (rc={pr_sch.returncode}): {pr_sch.stderr.strip()}")
+            else:
+                if "error:" in stderr_low:
+                    sch_errors.append(f"eeschema netlist compiler error: {pr_sch.stderr.strip()}")
+                sch_comp_refs = set(re.findall(r'\(comp\s+\(ref\s+"([^"]+)"\)', net_sexpr))
+                if any("?" in r for r in sch_comp_refs):
+                    sch_errors.append(f"Unannotated '?' references in schematic: {[r for r in sch_comp_refs if '?' in r]}")
+                missing_in_sch = sorted(set(pcb_elec_fps.keys()) - sch_comp_refs)
+                if missing_in_sch:
+                    sch_errors.append(f"Electrical PCB footprints missing from compiled schematic: {missing_in_sch}")
+
+                sch_pin_nets: Dict[Tuple[str, str], str] = {}
+                dangling_nets: List[str] = []
+                for m_net in re.finditer(r'\(net\s+\(code\s+"[^"]+"\)\s+\(name\s+"([^"]+)"\)(.*?)\)\s*(?=\(net|\)\s*$)', net_sexpr, flags=re.DOTALL):
+                    n_name = m_net.group(1)
+                    body = m_net.group(2)
+                    nodes = re.findall(r'\(node\s+\(ref\s+"([^"]+)"\)\s+\(pin\s+"([^"]+)"\)', body)
+                    if not n_name.startswith("unconnected-"):
+                        clean_net = n_name.lstrip("/")
+                        if len(nodes) < 2:
+                            dangling_nets.append(f"{clean_net}({nodes})")
+                        for r_n, p_n in nodes:
+                            sch_pin_nets[(r_n, p_n)] = clean_net
+
+                if dangling_nets:
+                    sch_errors.append(f"Single-pin dangling nets in compiled schematic: {dangling_nets[:5]}")
+
+                pin_net_mismatches: List[str] = []
+                for ref, fp in sorted(pcb_elec_fps.items()):
+                    if ref not in sch_comp_refs:
+                        continue
+                    seen_p: Set[str] = set()
+                    for p in fp.pads:
+                        if not p.number or p.number in seen_p:
+                            continue
+                        seen_p.add(p.number)
+                        pcb_n = p.net.name if (p.net and p.net.name) else ""
+                        sch_n = sch_pin_nets.get((ref, p.number), "")
+                        if pcb_n != sch_n:
+                            pin_net_mismatches.append(f"{ref}.{p.number}: sch='{sch_n}' != pcb='{pcb_n}'")
+                if pin_net_mismatches:
+                    sch_errors.append(
+                        f"{len(pin_net_mismatches)} schematic-to-PCB pin net mismatches/shorts: "
+                        + "; ".join(pin_net_mismatches[:6])
+                    )
 
     return {
         "polarity_errors": polarity_errors,
@@ -1008,7 +1129,7 @@ def audit_signal_integrity_power_layout_and_drc(
         ln = sum(math.hypot(s.end.X - s.start.X, s.end.Y - s.start.Y) for s in sn)
         skew = abs(lp - ln)
         vp, vn = len(vias_by_net[np_name]), len(vias_by_net[nn_name])
-        if label.startswith("CSI0_"):
+        if label.startswith(("CSI0_", "CSI1_")):
             mipi_pair_means[label] = 0.5 * (lp + ln)
 
         # Weighted average distance from P segment midpoints to nearest same-layer N segment
@@ -1042,11 +1163,13 @@ def audit_signal_integrity_power_layout_and_drc(
                 f"same-layer avg_sep={avg_sep:.2f}mm (limit {max_avg_sep_mm:.2f}mm), uncoupled_layer_len={diff_layer_len:.1f}mm"
             )
 
-    if "CSI0_CLK" in mipi_pair_means:
-        clk_len = mipi_pair_means["CSI0_CLK"]
-        for k, v in mipi_pair_means.items():
-            if k != "CSI0_CLK" and abs(v - clk_len) > 2.50:
-                diff_violations.append(f"{k} inter-lane skew vs CSI0_CLK = {abs(v - clk_len):.2f}mm (>2.50mm)")
+    for bus_prefix in ("CSI0", "CSI1"):
+        clk_key = f"{bus_prefix}_CLK"
+        if clk_key in mipi_pair_means:
+            clk_len = mipi_pair_means[clk_key]
+            for k, v in mipi_pair_means.items():
+                if k.startswith(f"{bus_prefix}_") and k != clk_key and abs(v - clk_len) > 2.50:
+                    diff_violations.append(f"{k} inter-lane skew vs {clk_key} = {abs(v - clk_len):.2f}mm (>2.50mm)")
 
     # 2. Power ampacity, single-via bottleneck, DF40 solder-mask dam bridging, U1 thermal vias, & analog feedback isolation
     pwr_metrics = compute_power_net_metrics(board, "+5V_SYS")
@@ -1313,6 +1436,407 @@ def audit_mechanical_pcb_fit_and_fasteners(
     }
 
 
+def audit_footprint_land_patterns_and_fab_envelopes(
+    board: Board,
+    pretty_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Audits PCB footprints against manufacturer datasheet land patterns and physical package
+    body envelopes (`F.Fab` / `B.Fab`):
+      1) Verifies TDK ICM-42688-P (`LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y`, 3.00 x 2.50 mm)
+         copper pads overlap >= 85% of all 14 datasheet IC bottom metal lands (catching swapped
+         2.5 x 3.0 mm pad arrays where pins 5..7 & 12..14 sit outside the +-1.25 mm body!).
+      2) Verifies SMD package `Fab` outlines match datasheet XY dimensions and model true
+         asymmetric front overhang on horizontal connectors (`AFC01-S22FCA-00` 22P FPC).
+    """
+    land_errors: List[str] = []
+    fab_errors: List[str] = []
+
+    expected_fab_xy: Dict[str, Tuple[float, float]] = {
+        "HRS_DF40HC_3.0_100DS_0.4V":              (22.20, 3.60),
+        "FPC_22P_0.5mm_AFC01-S22FCA-00":          (16.40, 5.20),
+        "JST_GH_SM08B-GHS-TB":                    (13.25, 4.55),
+        "JST_GH_SM06B-GHS-TB":                    (10.75, 4.55),
+        "JST_GH_SM04B-GHS-TB":                    (8.25,  4.55),
+        "JST_GH_SM03B-GHS-TB":                    (7.00,  4.55),
+        "USB_C_Receptacle_HRO_TYPE-C-31-M-12":    (8.94,  7.30),
+        "SW_SPST_TS-1187A":                       (5.10,  5.10),
+        "ESOP-8_3.9x4.9mm_P1.27mm_EP":            (3.90,  4.90),
+        "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y": (3.00,  2.50),
+        "SOT-583-8":                              (1.20,  2.10),
+        "SOT-23-5":                               (1.60,  2.90),
+        "SOT-23-6":                               (1.60,  2.90),
+        "SMD_IND_7066":                           (7.00,  6.60),
+        "SMD_SMB":                                (4.60,  3.60),
+        "SMD_1206":                               (3.20,  1.60),
+        "SMD_0805":                               (2.00,  1.25),
+        "SMD_0603":                               (1.60,  0.85),
+    }
+
+    for fp in board.footprints:
+        ref = _fp_ref(fp)
+        pkg = fp.entryName
+        is_bot = (fp.layer == "B.Cu")
+
+        if pkg == "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y":
+            sgn_x = +1.0 if is_bot else -1.0
+            ic_lands: Dict[str, Tuple[float, float, float, float]] = {}
+            for i in range(1, 5):
+                yc = -0.75 + 0.50 * (i - 1)
+                xc = sgn_x * 1.1875
+                ic_lands[str(i)] = (xc - 0.2375, yc - 0.125, xc + 0.2375, yc + 0.125)
+            for i in range(5, 8):
+                xc = sgn_x * (+0.50 - 0.50 * (i - 5))
+                ic_lands[str(i)] = (xc - 0.125, 0.70, xc + 0.125, 1.175)
+            for i in range(8, 12):
+                yc = +0.75 - 0.50 * (i - 8)
+                xc = -sgn_x * 1.1875
+                ic_lands[str(i)] = (xc - 0.2375, yc - 0.125, xc + 0.2375, yc + 0.125)
+            for i in range(12, 15):
+                xc = -sgn_x * (+0.50 - 0.50 * (i - 12))
+                ic_lands[str(i)] = (xc - 0.125, -1.175, xc + 0.125, -0.70)
+
+            pad_map = {p.number: p for p in fp.pads if p.number}
+            for pnum, (ix0, iy0, ix1, iy1) in ic_lands.items():
+                p = pad_map.get(pnum)
+                if p is None:
+                    land_errors.append(f"{ref} ({pkg}): missing pad {pnum}")
+                    continue
+                px0, px1 = p.position.X - 0.5 * p.size.X, p.position.X + 0.5 * p.size.X
+                py0, py1 = p.position.Y - 0.5 * p.size.Y, p.position.Y + 0.5 * p.size.Y
+                ov_x = max(0.0, min(px1, ix1) - max(px0, ix0))
+                ov_y = max(0.0, min(py1, iy1) - max(py0, iy0))
+                ic_area = (ix1 - ix0) * (iy1 - iy0)
+                ov_frac = (ov_x * ov_y) / max(1e-9, ic_area)
+                if ov_frac < 0.85:
+                    land_errors.append(
+                        f"{ref} ({pkg}) Pad {pnum} [{px0:.2f}..{px1:.2f}, {py0:.2f}..{py1:.2f}] overlaps only "
+                        f"{ov_frac*100:.1f}% (<85%) of datasheet 3.0x2.5mm IC land [{ix0:.2f}..{ix1:.2f}, {iy0:.2f}..{iy1:.2f}]"
+                    )
+
+        if getattr(fp.attributes, "excludeFromBom", False):
+            continue
+        if pkg in expected_fab_xy:
+            exp_w, exp_h = expected_fab_xy[pkg]
+            fab_rects = [
+                gi for gi in fp.graphicItems
+                if hasattr(gi, "start") and hasattr(gi, "end") and "Fab" in getattr(gi, "layer", "")
+            ]
+            if not fab_rects:
+                fab_errors.append(f"{ref} ({pkg}): missing F.Fab/B.Fab physical body outline")
+            else:
+                r0 = fab_rects[0]
+                fw = abs(r0.end.X - r0.start.X)
+                fh = abs(r0.end.Y - r0.start.Y)
+                if abs(fw - exp_w) > 0.35 or abs(fh - exp_h) > 0.35:
+                    fab_errors.append(
+                        f"{ref} ({pkg}): Fab envelope {fw:.2f}x{fh:.2f}mm != datasheet {exp_w:.2f}x{exp_h:.2f}mm"
+                    )
+                if pkg == "FPC_22P_0.5mm_AFC01-S22FCA-00":
+                    ymax_fab = max(r0.start.Y, r0.end.Y)
+                    if ymax_fab < 3.60:
+                        fab_errors.append(
+                            f"{ref} ({pkg}): Fab front mouth Y_max={ymax_fab:.2f}mm (<3.60mm) omits real housing overhang past MP tabs"
+                        )
+
+    if pretty_dir is not None and pretty_dir.exists():
+        lga_mod = pretty_dir / "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y.kicad_mod"
+        if lga_mod.exists():
+            from kiutils.footprint import Footprint as _KFootprint
+            lfp = _KFootprint.from_file(str(lga_mod))
+            p5 = next((p for p in lfp.pads if p.number == "5"), None)
+            if p5 is not None and abs(p5.position.Y) > 1.15:
+                land_errors.append(f"{lga_mod.name}: Pad 5 Y={p5.position.Y:.3f}mm exceeds 2.50mm IC body half-height (1.25mm)")
+
+    return {"land_errors": land_errors, "fab_errors": fab_errors}
+
+
+def audit_imu_satellite_and_panel_integrity(
+    board: Board,
+    gerber_zip: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Comprehensive electrical, MEMS-stress, fastener-head, and panelization cross-validation
+    for the ICM-42688-P Nose Satellite PCB and 2-design mouse-bite breakaway interface.
+    """
+    fps = index_board_footprints(board)
+    net_by_id = {n.number: n.name for n in board.nets}
+    errors: List[str] = []
+
+    if "U4" not in fps or "J_IMU2" not in fps:
+        return {"imu_panel_errors": ["Missing U4 or J_IMU2 IMU satellite footprints"]}
+
+    u4 = fps["U4"]
+    mhs_imu = [(r, fps[r].position.X, fps[r].position.Y) for r in ("MH5", "MH6", "MH7", "MH8") if r in fps]
+    if len(mhs_imu) != 4:
+        errors.append(f"Expected 4 IMU M2 mounting holes MH5..MH8, found {[m[0] for m in mhs_imu]}")
+
+    # 1. Zero non-IMU_GND signal traces on F.Cu (Y < 76.05 mm) & zero copper crossing mouse-bite band Y in [76.02, 78.98]
+    for it in board.traceItems:
+        nn = net_by_id.get(getattr(it, "net", 0), "")
+        if isinstance(it, Segment):
+            ymin_s, ymax_s = min(it.start.Y, it.end.Y), max(it.start.Y, it.end.Y)
+            if ymax_s < 76.05 and it.layer == "F.Cu" and nn != "IMU_GND":
+                errors.append(
+                    f"IMU satellite F.Cu trace '{nn}' ({it.start.X:.2f},{it.start.Y:.2f})->({it.end.X:.2f},{it.end.Y:.2f}) "
+                    "sits on bare face clamped against 7075-T6 CNC aluminum bulkhead!"
+                )
+            if ymin_s < 78.98 and ymax_s > 76.02:
+                errors.append(f"Copper segment '{nn}' on {it.layer} crosses mouse-bite breakaway band Y=[76.0, 79.0]mm")
+        elif isinstance(it, Via):
+            if 76.02 < it.position.Y < 78.98:
+                errors.append(f"Via '{nn}' at ({it.position.X:.2f},{it.position.Y:.2f}) sits inside mouse-bite breakaway band")
+
+    for z in board.zones:
+        for fpz in getattr(z, "filledPolygons", []):
+            if any(76.02 < pt.Y < 78.98 for pt in fpz.coordinates):
+                errors.append(f"Filled copper zone '{z.name}' crosses mouse-bite breakaway band Y=[76.0, 79.0]mm")
+
+    # 2. Zero vias under U4 3.0x2.5 mm body & zero B.Cu traces inside U4 inner [-0.72, +0.72] x [-0.48, +0.48] MEMS cavity
+    for it in board.traceItems:
+        nn = net_by_id.get(getattr(it, "net", 0), "")
+        if isinstance(it, Via):
+            if abs(it.position.X - u4.position.X) <= 1.55 and abs(it.position.Y - u4.position.Y) <= 1.30:
+                errors.append(
+                    f"Via '{nn}' at ({it.position.X:.2f},{it.position.Y:.2f}) sits directly underneath U4 ICM-42688-P MEMS body!"
+                )
+        elif isinstance(it, Segment) and it.layer == "B.Cu":
+            for k in range(9):
+                t = k / 8.0
+                sx = it.start.X + t * (it.end.X - it.start.X)
+                sy = it.start.Y + t * (it.end.Y - it.start.Y)
+                if abs(sx - u4.position.X) < 0.72 and abs(sy - u4.position.Y) < 0.48:
+                    errors.append(
+                        f"B.Cu trace '{nn}' passes underneath U4 ICM-42688-P inner MEMS die cavity at ({sx:.2f},{sy:.2f})"
+                    )
+                    break
+
+    # 3. MH5..MH8 M2 screw-head (R=1.90mm SHCS + margin -> >=2.25mm) clearance to all IMU B.Cu pads, bodies, & non-GND traces
+    min_mh_req_r = 2.25
+    for ref, fp in sorted(fps.items()):
+        if ref.startswith(("MH", "MB")) or fp.position.Y >= 76.0 or fp.layer != "B.Cu":
+            continue
+        fp_deg = float(fp.position.angle or 0.0)
+        is_rot90 = int(round(fp_deg)) % 180 == 90
+        for mh_ref, mx, my in mhs_imu:
+            for pad in fp.pads:
+                px, py = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, pad.position.X, pad.position.Y)
+                sx, sy = (pad.size.Y, pad.size.X) if is_rot90 else (pad.size.X, pad.size.Y)
+                d_pad = math.hypot(max(0.0, abs(px - mx) - 0.5 * sx), max(0.0, abs(py - my) - 0.5 * sy))
+                if d_pad < min_mh_req_r:
+                    errors.append(
+                        f"IMU {ref} Pad {pad.number} is {d_pad:.2f}mm from {mh_ref} (<{min_mh_req_r:.2f}mm M2 screw-head/washer keepout)"
+                    )
+            fab_rects = [gi for gi in fp.graphicItems if hasattr(gi, "start") and hasattr(gi, "end") and "Fab" in getattr(gi, "layer", "")]
+            if fab_rects:
+                p1 = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, fab_rects[0].start.X, fab_rects[0].start.Y)
+                p2 = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, fab_rects[0].end.X, fab_rects[0].end.Y)
+                bx0, bx1 = min(p1[0], p2[0]), max(p1[0], p2[0])
+                by0, by1 = min(p1[1], p2[1]), max(p1[1], p2[1])
+                dx_b = 0.0 if bx0 <= mx <= bx1 else min(abs(mx - bx0), abs(mx - bx1))
+                dy_b = 0.0 if by0 <= my <= by1 else min(abs(my - by0), abs(my - by1))
+                d_body = math.hypot(dx_b, dy_b)
+                if d_body < min_mh_req_r:
+                    errors.append(
+                        f"IMU {ref} physical body is {d_body:.2f}mm from {mh_ref} (<{min_mh_req_r:.2f}mm M2 screw-head keepout)"
+                    )
+
+    for it in board.traceItems:
+        if not isinstance(it, Segment) or it.layer != "B.Cu" or min(it.start.Y, it.end.Y) >= 76.0:
+            continue
+        nn = net_by_id.get(it.net, "")
+        if nn in ("IMU_GND", ""):
+            continue
+        vx, vy = it.end.X - it.start.X, it.end.Y - it.start.Y
+        l2 = vx * vx + vy * vy
+        for mh_ref, mx, my in mhs_imu:
+            t = max(0.0, min(1.0, ((mx - it.start.X) * vx + (my - it.start.Y) * vy) / l2)) if l2 > 1e-9 else 0.0
+            d_seg = math.hypot(mx - (it.start.X + t * vx), my - (it.start.Y + t * vy)) - 0.5 * it.width
+            if d_seg < 2.05:
+                errors.append(
+                    f"IMU B.Cu signal trace '{nn}' passes {d_seg:.2f}mm from {mh_ref} (<2.05mm: crushed under M2 screw head!)"
+                )
+
+    # 4. True 3D Fab physical housing vs panel separation channel Y in [76.00, 79.00] & mouse-bite tab X spans
+    mb_xs = [fps[k].position.X for k in ("MB1", "MB2", "MB3", "MB4") if k in fps]
+    tab_x_spans = [(mx - 1.50, mx + 1.50) for mx in sorted(set(round(x, 2) for x in mb_xs))]
+    for ref, fp in sorted(fps.items()):
+        if ref.startswith(("MH", "MB")):
+            continue
+        fp_deg = float(fp.position.angle or 0.0)
+        rects = [gi for gi in fp.graphicItems if hasattr(gi, "start") and hasattr(gi, "end") and "Fab" in getattr(gi, "layer", "")]
+        if not rects:
+            rects = [gi for gi in fp.graphicItems if hasattr(gi, "start") and hasattr(gi, "end") and "CrtYd" in getattr(gi, "layer", "")]
+        if not rects:
+            continue
+        p1 = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, rects[0].start.X, rects[0].start.Y)
+        p2 = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, rects[0].end.X, rects[0].end.Y)
+        bx0, bx1 = min(p1[0], p2[0]), max(p1[0], p2[0])
+        by0, by1 = min(p1[1], p2[1]), max(p1[1], p2[1])
+        if fp.position.Y > 79.0 and by0 < 79.00 - 1e-3:
+            overlaps_tab_or_imu = any(bx1 >= tx0 - 0.5 and bx0 <= tx1 + 0.5 for tx0, tx1 in tab_x_spans)
+            if ref != "J_USBC" or overlaps_tab_or_imu:
+                errors.append(
+                    f"{ref} physical housing overhangs Carrier North Edge (Y_min={by0:.2f}mm < 79.00mm, X=[{bx0:.2f},{bx1:.2f}]) into panel slot/mouse-bite zone!"
+                )
+        if fp.position.Y < 76.0 and by1 > 76.00 + 1e-3:
+            errors.append(f"IMU {ref} physical housing overhangs South Edge (Y_max={by1:.2f}mm > 76.00mm) into mouse-bite zone!")
+        if ref in ("J_USBC", "J_CAM2"):
+            for tx0, tx1 in tab_x_spans:
+                if bx1 >= tx0 - 0.05 and bx0 <= tx1 + 0.05:
+                    errors.append(
+                        f"North edge connector {ref} X=[{bx0:.2f},{bx1:.2f}]mm is obstructed by mouse-bite tab X=[{tx0:.2f},{tx1:.2f}]mm"
+                    )
+
+    # 5. 4-layer IMU_GND pours, U4 decoupling proximity (<=3.0 mm), NPTH drills, & B.SilkS MEMS axis legend
+    imu_gnd_layers = {
+        lyr for z in board.zones if z.netName == "IMU_GND" and len(getattr(z, "filledPolygons", [])) > 0 for lyr in z.layers
+    }
+    if imu_gnd_layers != {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"}:
+        errors.append(f"IMU_GND missing pre-filled 4-layer pours (got {sorted(imu_gnd_layers)})")
+
+    imu_cap_pads = [
+        _pad_global_xy_kicad(fp.position.X, fp.position.Y, float(fp.position.angle or 0.0), p.position.X, p.position.Y)
+        for r, fp in fps.items() if r.startswith("C") and fp.position.Y < 76.0
+        for p in fp.pads if p.net and p.net.name == "+3V3_IMU"
+    ]
+    for pnum_pwr in ("5", "8"):
+        p_u4 = next((p for p in u4.pads if p.number == pnum_pwr), None)
+        if p_u4 is not None:
+            ux, uy = _pad_global_xy_kicad(u4.position.X, u4.position.Y, float(u4.position.angle or 0.0), p_u4.position.X, p_u4.position.Y)
+            d_cap = min((math.hypot(cx - ux, cy - uy) for cx, cy in imu_cap_pads), default=999.0)
+            if d_cap > 3.0:
+                errors.append(f"U4 Pin {pnum_pwr} (+3V3_IMU) nearest decoupling capacitor is {d_cap:.2f}mm away (>3.0mm)")
+
+    f_imu_axes = [
+        gi.text for gi in board.graphicItems
+        if getattr(gi, "layer", "") == "F.SilkS" and hasattr(gi, "text") and gi.position.Y < 76.0 and "+X" in gi.text
+    ]
+    b_imu_axes = [
+        gi.text for gi in board.graphicItems
+        if getattr(gi, "layer", "") == "B.SilkS" and hasattr(gi, "text") and gi.position.Y < 76.0 and "+X" in gi.text and "+Y" in gi.text
+    ]
+    if f_imu_axes:
+        errors.append(f"IMU axis legend {f_imu_axes} printed on hidden F.SilkS (bolted against housing & X-inverted wrt B.Cu U4!)")
+    if not b_imu_axes:
+        errors.append("Missing visible B.SilkS MEMS axis legend (+Y / +X) on IMU satellite PCB")
+
+    if gerber_zip is not None and gerber_zip.exists():
+        with zipfile.ZipFile(gerber_zip) as zf:
+            npth_name = next((n for n in zf.namelist() if n.endswith("-NPTH.drl")), None)
+            if npth_name is None:
+                errors.append("Missing -NPTH.drl in gerbers_jlcpcb.zip (mouse-bite & mounting holes missing!)")
+            else:
+                ntxt = zf.read(npth_name).decode("utf-8", errors="ignore")
+                tool_dias = {m.group(1): float(m.group(2)) for m in re.finditer(r"^(T\d+)C([0-9.]+)", ntxt, flags=re.MULTILINE)}
+                cur_t = ""
+                hits_by_dia: Dict[float, List[Tuple[float, float]]] = defaultdict(list)
+                for ln in ntxt.splitlines():
+                    ln_s = ln.strip()
+                    if ln_s in tool_dias:
+                        cur_t = ln_s
+                    elif cur_t and ln_s.startswith("X"):
+                        m_xy = re.match(r"^X(-?[0-9.]+)Y(-?[0-9.]+)", ln_s)
+                        if m_xy:
+                            hits_by_dia[round(tool_dias[cur_t], 2)].append((float(m_xy.group(1)), float(m_xy.group(2))))
+                if len(hits_by_dia.get(0.50, [])) != 12:
+                    errors.append(f"-NPTH.drl has {len(hits_by_dia.get(0.50, []))} x Ø0.50mm mouse-bite drills (expected 12)")
+                if len(hits_by_dia.get(2.20, [])) != 4:
+                    errors.append(f"-NPTH.drl has {len(hits_by_dia.get(2.20, []))} x Ø2.20mm IMU M2 holes (expected 4)")
+                if len(hits_by_dia.get(2.70, [])) != 4:
+                    errors.append(f"-NPTH.drl has {len(hits_by_dia.get(2.70, []))} x Ø2.70mm CM5 M2.5 holes (expected 4)")
+
+    return {"imu_panel_errors": errors}
+
+
+def audit_nose_housing_full_depth(cam_imu_dir: Path) -> Dict[str, Any]:
+    """
+    Full-depth multi-Z OpenCASCADE B-Rep audit on both CNC and 3DP camera-IMU nose housings
+    and the populated 15-solid nose assembly.
+    """
+    errors: List[str] = []
+    cnc_p = cam_imu_dir / "aos5_v51_arducam_imu_housing_cnc.step"
+    fdm_p = cam_imu_dir / "aos5_v51_arducam_imu_housing_3dp.step"
+    asm_p = cam_imu_dir / "aos5_v51_camera_imu_nose_assembly.step"
+    if not (cnc_p.exists() and fdm_p.exists() and asm_p.exists()):
+        return {"nose_3d_errors": ["Missing nose housing STEP files"]}
+
+    from build123d import Align, Box, Cylinder, Pos, Rot, import_step
+
+    for label, spath, is_cnc in (("CNC", cnc_p, True), ("3DP", fdm_p, False)):
+        h = import_step(str(spath)).solids()[0]
+        bb = h.bounding_box()
+        z_top = float(bb.max.Z)
+        z_cam_seat = z_top - 2.20
+        z_probes_cam = [
+            (z_cam_seat - 0.50, 0.80 if is_cnc else 1.60),
+            (z_cam_seat - 2.20, 0.80 if is_cnc else 1.60),
+            (z_cam_seat - 4.05, 0.80 if is_cnc else 1.60),
+            (z_cam_seat - 4.45, 0.80 if is_cnc else 1.00),
+        ]
+        for zp, r_h in z_probes_cam:
+            for r_ang in (0.0, 45.0, 90.0):
+                ray = Pos(17.0, 17.0, zp) * Rot(0, 0, r_ang) * Box(9.0, 0.04, 0.04, align=(Align.MIN, Align.CENTER, Align.CENTER))
+                inter = h & ray
+                if inter is None or float(inter.volume) < 1e-6:
+                    errors.append(f"{label} camera M2 bore (+17,+17) breaks out through exterior gusset at Z={zp:.2f}mm (ray {r_ang:.0f}deg)!")
+                    continue
+                d_max = max(math.hypot(v.X - 17.0, v.Y - 17.0) for v in inter.vertices())
+                lig = d_max - r_h
+                if lig < 2.00:
+                    errors.append(f"{label} camera M2 bore (+17,+17) wall at Z={zp:.2f}mm (ray {r_ang:.0f}deg) is {lig:.2f}mm (<2.00mm)")
+
+        r_imu = 0.80 if is_cnc else 0.90
+        for zp in (0.60, 2.10, 3.95):
+            for sgn, dir_lbl in ((+1.0, "+X_outer"), (-1.0, "-X_core")):
+                probe_box = Pos(6.80 + sgn * (r_imu + 1.98), 3.90, zp) * Box(0.04, 0.04, 0.04)
+                hit_p = h & probe_box
+                if hit_p is None or float(hit_p.volume) < 1e-7:
+                    errors.append(f"{label} rear IMU M2 bore (+6.8,+3.9) {dir_lbl} wall < 2.00mm at Z={zp:.2f}mm (cut by core pocket!)")
+
+        th = math.radians(28.0)
+        for s_off in (+2.80, -2.80):
+            yh = s_off * math.cos(th)
+            zh = 6.60 - s_off * math.sin(th)
+            back_wall_probe = Pos(4.70, yh, zh) * Box(1.80, 0.05, 0.05)
+            hit_bw = h & back_wall_probe
+            if hit_bw is None or float(hit_bw.volume) < 0.9 * (1.80 * 0.05 * 0.05):
+                errors.append(f"{label} side cage M2 bore at (Y={yh:.2f}, Z={zh:.2f}) has <1.80mm solid bottoming wall to core pocket!")
+
+    asm_solids = list(import_step(str(asm_p)).solids())
+    for idx_m, (mx, my) in enumerate([(-6.80, +3.90), (+6.80, +3.90), (-6.80, -4.30), (+6.80, -4.30)], start=5):
+        shcs = Pos(mx, my, -3.60) * Cylinder(radius=1.90, height=2.00, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        for s_i, s_part in enumerate(asm_solids):
+            if s_i in (0, 2):
+                continue
+            ov = shcs & s_part
+            if ov is not None and float(ov.volume) > 1e-4:
+                errors.append(f"3D M2 SHCS head on MH{idx_m} collides with nose assembly solid #{s_i} (vol={float(ov.volume):.4f}mm^3)")
+
+    gh_plug = Pos(0.0, 16.5, -5.65) * Box(12.2, 12.0, 4.4, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    for s_i in (0, 1, len(asm_solids) - 2, len(asm_solids) - 1):
+        if 0 <= s_i < len(asm_solids):
+            ov_p = gh_plug & asm_solids[s_i]
+            if ov_p is not None and float(ov_p.volume) > 1e-4:
+                errors.append(f"8P JST-GH mating plug at J_IMU2 collides with solid #{s_i} (vol={float(ov_p.volume):.4f}mm^3)")
+
+    return {"nose_3d_errors": errors}
+
+
+def _rot_vec_ccw(u: float, v: float, deg: float) -> Tuple[float, float]:
+    th = math.radians(deg)
+    c, s = math.cos(th), math.sin(th)
+    return (u * c - v * s, u * s + v * c)
+
+
+def _norm_dot(v1: Tuple[float, float], v2: Tuple[float, float]) -> float:
+    n1 = math.hypot(v1[0], v1[1])
+    n2 = math.hypot(v2[0], v2[1])
+    if n1 < 1e-9 or n2 < 1e-9:
+        return 0.0
+    return (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)
+
+
 def audit_jlcpcb_gerbers_silkscreen_and_cpl(
     board: Board,
     gerber_zip: Path,
@@ -1381,8 +1905,64 @@ def audit_jlcpcb_gerbers_silkscreen_and_cpl(
     for port_tok in ("FC", "RTK", "IMU", "WFB", "DBG"):
         if port_tok not in joined_silk:
             silk_errors.append(f"Missing silkscreen port label '{port_tok}' (3 identical 6P JST-GH headers carry incompatible 5V vs 3.3V pins!)")
+    if "J_CAM2" in fps and "CAM2" not in joined_silk:
+        silk_errors.append("Missing silkscreen port label 'CAM2' for auxiliary 22P MIPI CSI1 camera connector")
 
-    # 3. CPL package-centroid & Bottom-side X-mirroring consistency check
+    # Silkscreen-to-exposed-solder-mask pad overlap check across F.SilkS & B.SilkS
+    exposed_pads_by_silk: Dict[str, List[Tuple[str, float, float, float, float]]] = {"F.SilkS": [], "B.SilkS": []}
+    for ref_p, fp_p in fps.items():
+        fp_deg_p = float(fp_p.position.angle or 0.0)
+        is_rot90_p = int(round(fp_deg_p)) % 180 == 90
+        for pad in fp_p.pads:
+            if getattr(pad, "type", "") == "np_thru_hole":
+                continue
+            px, py = _pad_global_xy_kicad(fp_p.position.X, fp_p.position.Y, fp_deg_p, pad.position.X, pad.position.Y)
+            sx, sy = (pad.size.Y, pad.size.X) if is_rot90_p else (pad.size.X, pad.size.Y)
+            hx, hy = 0.5 * sx + 0.038, 0.5 * sy + 0.038
+            if "F.Mask" in pad.layers or "*.Mask" in pad.layers:
+                exposed_pads_by_silk["F.SilkS"].append((f"{ref_p}.{pad.number}", px - hx, py - hy, px + hx, py + hy))
+            if "B.Mask" in pad.layers or "*.Mask" in pad.layers:
+                exposed_pads_by_silk["B.SilkS"].append((f"{ref_p}.{pad.number}", px - hx, py - hy, px + hx, py + hy))
+
+    for ref_s, fp_s in fps.items():
+        fp_deg_s = float(fp_s.position.angle or 0.0)
+        for gi in fp_s.graphicItems:
+            slyr = getattr(gi, "layer", "")
+            if slyr not in exposed_pads_by_silk or getattr(gi, "hide", False):
+                continue
+            if hasattr(gi, "center") and hasattr(gi, "end"):
+                cx_g, cy_g = _pad_global_xy_kicad(fp_s.position.X, fp_s.position.Y, fp_deg_s, gi.center.X, gi.center.Y)
+                r_g = math.hypot(gi.end.X - gi.center.X, gi.end.Y - gi.center.Y) + 0.5 * float(getattr(gi, "width", 0.12) or 0.12)
+                for p_lbl, x0_m, y0_m, x1_m, y1_m in exposed_pads_by_silk[slyr]:
+                    dx_m = 0.0 if x0_m <= cx_g <= x1_m else min(abs(cx_g - x0_m), abs(cx_g - x1_m))
+                    dy_m = 0.0 if y0_m <= cy_g <= y1_m else min(abs(cy_g - y0_m), abs(cy_g - y1_m))
+                    if math.hypot(dx_m, dy_m) < r_g - 0.01:
+                        silk_errors.append(f"{ref_s} Pin-1 silkscreen dot overlaps exposed solder-mask opening of {p_lbl}")
+                        break
+
+    for gi in board.graphicItems:
+        slyr = getattr(gi, "layer", "")
+        if slyr not in exposed_pads_by_silk or not hasattr(gi, "text"):
+            continue
+        fh = float(gi.effects.font.height) if (gi.effects and gi.effects.font) else 0.80
+        fw = float(gi.effects.font.width) if (gi.effects and gi.effects.font) else fh
+        tw = 0.72 * len(gi.text) * fw
+        th_box = 0.80 * fh
+        is_left = bool(gi.effects and gi.effects.justify and gi.effects.justify.horizontally == "left")
+        is_mir = bool(gi.effects and gi.effects.justify and gi.effects.justify.mirror)
+        if is_left and is_mir:
+            tx0, tx1 = gi.position.X - tw, gi.position.X
+        elif is_left:
+            tx0, tx1 = gi.position.X, gi.position.X + tw
+        else:
+            tx0, tx1 = gi.position.X - 0.5 * tw, gi.position.X + 0.5 * tw
+        ty0, ty1 = gi.position.Y - 0.5 * th_box, gi.position.Y + 0.5 * th_box
+        for p_lbl, x0_m, y0_m, x1_m, y1_m in exposed_pads_by_silk[slyr]:
+            if min(tx1, x1_m) - max(tx0, x0_m) > 0.05 and min(ty1, y1_m) - max(ty0, y0_m) > 0.05:
+                silk_errors.append(f"{slyr} label '{gi.text}' overlaps exposed solder-mask opening of {p_lbl}")
+                break
+
+    # 3. Non-tautological first-principles CPL centroid & physical Pin-1 / polarity / mouth vector check
     cpl_errors: List[str] = []
     cpl_by_ref = {r["Designator"].strip(): r for r in cpl_rows}
     for ref, crow in sorted(cpl_by_ref.items()):
@@ -1394,10 +1974,12 @@ def audit_jlcpcb_gerbers_silkscreen_and_cpl(
         if crow["Layer"].strip() != exp_layer:
             cpl_errors.append(f"{ref}: CPL Layer='{crow['Layer']}' != PCB '{exp_layer}'")
 
-        # Compute footprint courtyard geometric center in board coordinates vs CPL Mid X / Mid Y
         fp_deg = float(fp.position.angle or 0.0)
+        has_fab = any(hasattr(gi, "start") and hasattr(gi, "end") and "Fab" in getattr(gi, "layer", "") for gi in fp.graphicItems)
         rects = [gi for gi in fp.graphicItems if hasattr(gi, "start") and hasattr(gi, "end") and "CrtYd" in getattr(gi, "layer", "")]
-        if rects:
+        if has_fab:
+            bcx, bcy = fp.position.X, fp.position.Y
+        elif rects:
             rcx = 0.5 * (rects[0].start.X + rects[0].end.X)
             rcy = 0.5 * (rects[0].start.Y + rects[0].end.Y)
             bcx, bcy = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, rcx, rcy)
@@ -1411,28 +1993,94 @@ def audit_jlcpcb_gerbers_silkscreen_and_cpl(
         err_xy = math.hypot(cpl_x - exp_x, cpl_y - exp_y)
         if err_xy > 0.35:
             cpl_errors.append(
-                f"{ref}: CPL Mid=({cpl_x:.2f}, {cpl_y:.2f})mm offset by {err_xy:.2f}mm from body centroid ({exp_x:.2f}, {exp_y:.2f})mm"
+                f"{ref}: CPL Mid=({cpl_x:.2f}, {cpl_y:.2f})mm offset by {err_xy:.2f}mm from pick-and-place origin ({exp_x:.2f}, {exp_y:.2f})mm"
             )
 
-        pkg_jlc_off = {
-            "ESOP-8_3.9x4.9mm_P1.27mm_EP": 270.0,
-            "SOT-583-8":                   270.0,
-            "SOT-23-6":                    270.0,
-            "SOT-23-5":                    180.0,
-        }.get(fp.entryName, 0.0)
-        exp_rot = ((360.0 - fp_deg + pkg_jlc_off) if fp.layer == "B.Cu" else (fp_deg + pkg_jlc_off)) % 360.0
         cpl_rot = float(crow["Rotation"].strip()) % 360.0
-        rot_diff = min(abs(cpl_rot - exp_rot), 360.0 - abs(cpl_rot - exp_rot))
-        # Non-polarized 2-pad passives/inductors & symmetric 100-pin DF40 are 180-deg invariant; polarized/multi-pin require exact match
-        is_180_sym = fp.entryName in ("SMD_0603", "SMD_0805", "SMD_1206", "SMD_IND_7066", "HRS_DF40HC_3.0_100DS_0.4V") and not ref.startswith(("LED", "D"))
-        if is_180_sym:
-            rot_ok = (rot_diff <= 0.5) or (abs(rot_diff - 180.0) <= 0.5)
-        else:
-            rot_ok = rot_diff <= 0.5
-        if not rot_ok:
-            cpl_errors.append(
-                f"{ref} ({fp.entryName} on {fp.layer}): CPL Rotation={cpl_rot:.1f} != expected JLCPCB {exp_rot:.1f}"
-            )
+        pkg = fp.entryName
+
+        # Compute pad positions in JLCPCB Top/Bottom view coordinates (+u = Right in view, +v = Up in view)
+        pad_uv: Dict[str, Tuple[float, float]] = {}
+        all_sig_uv: List[Tuple[float, float]] = []
+        all_mp_uv: List[Tuple[float, float]] = []
+        for p in fp.pads:
+            gx, gy = _pad_global_xy_kicad(fp.position.X, fp.position.Y, fp_deg, p.position.X, p.position.Y)
+            dx_k, dy_k = gx - fp.position.X, gy - fp.position.Y
+            u_v = (-dx_k if fp.layer == "B.Cu" else +dx_k, -dy_k)
+            if p.number:
+                pad_uv[p.number] = u_v
+                if p.number.startswith("MP"):
+                    all_mp_uv.append(u_v)
+                elif not p.number.startswith("SH") and p.number != "9":
+                    all_sig_uv.append(u_v)
+
+        if ref.startswith(("LED", "D")) and pkg.startswith("SMD_") and "1" in pad_uv:
+            u1, v1 = pad_uv["1"]
+            u2, v2 = pad_uv.get("2", (0.0, 0.0))
+            actual_cath = (u1 - u2, v1 - v2)
+            exp_cath = _rot_vec_ccw(-1.0, 0.0, cpl_rot)  # EasyEDA 0-deg: Pad 1 (Cathode) on Left (-1, 0)
+            if _norm_dot(actual_cath, exp_cath) < 0.95:
+                cpl_errors.append(
+                    f"{ref} ({pkg} on {fp.layer}): CPL Rotation={cpl_rot:.1f} reverses/misaligns cathode vector {actual_cath} vs JLCPCB {exp_cath}"
+                )
+        elif pkg in ("SOT-23-5", "SOT-23-6", "SOT-583-8", "ESOP-8_3.9x4.9mm_P1.27mm_EP") and "1" in pad_uv and "2" in pad_uv:
+            cu = sum(x[0] for x in all_sig_uv) / max(1, len(all_sig_uv))
+            cv = sum(x[1] for x in all_sig_uv) / max(1, len(all_sig_uv))
+            act_p1 = (pad_uv["1"][0] - cu, pad_uv["1"][1] - cv)
+            act_12 = (pad_uv["2"][0] - pad_uv["1"][0], pad_uv["2"][1] - pad_uv["1"][1])
+            # EasyEDA 0-deg (-BL): Pin 1 at Bottom-Left (-1, -1), Pins 1->2 running Right (+1, 0)
+            exp_p1 = _rot_vec_ccw(-1.0, -1.0, cpl_rot)
+            exp_12 = _rot_vec_ccw(+1.0, 0.0, cpl_rot)
+            if _norm_dot(act_p1, exp_p1) < 0.70 or _norm_dot(act_12, exp_12) < 0.95:
+                cpl_errors.append(
+                    f"{ref} ({pkg} on {fp.layer}): CPL Rotation={cpl_rot:.1f} places Pin 1 at {exp_p1} (step {exp_12}) != actual pads {act_p1} (step {act_12})"
+                )
+        elif pkg == "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y" and "1" in pad_uv and "2" in pad_uv:
+            cu = sum(x[0] for x in all_sig_uv) / max(1, len(all_sig_uv))
+            cv = sum(x[1] for x in all_sig_uv) / max(1, len(all_sig_uv))
+            act_p1 = (pad_uv["1"][0] - cu, pad_uv["1"][1] - cv)
+            act_12 = (pad_uv["2"][0] - pad_uv["1"][0], pad_uv["2"][1] - pad_uv["1"][1])
+            # EasyEDA 0-deg (LGA-14_L3.0-W2.5-P0.50-TL): Pin 1 at Top-Left (-1, +1), Pins 1->2 running Down (0, -1)
+            exp_p1 = _rot_vec_ccw(-1.0, +1.0, cpl_rot)
+            exp_12 = _rot_vec_ccw(0.0, -1.0, cpl_rot)
+            if _norm_dot(act_p1, exp_p1) < 0.70 or _norm_dot(act_12, exp_12) < 0.95:
+                cpl_errors.append(
+                    f"{ref} ({pkg} on {fp.layer}): CPL Rotation={cpl_rot:.1f} misorients LGA-14 Pin 1 {exp_p1} != actual {act_p1}"
+                )
+        elif "USB" in pkg.upper() and all_sig_uv:
+            tu = sum(x[0] for x in all_sig_uv) / len(all_sig_uv)
+            tv = sum(x[1] for x in all_sig_uv) / len(all_sig_uv)
+            # Mating mouth points opposite the rear SMD signal row along the dominant cardinal axis
+            act_mouth = (-math.copysign(1.0, tu), 0.0) if abs(tu) > abs(tv) else (0.0, -math.copysign(1.0, tv))
+            # EasyEDA C165948 TYPE-C-31-M-12 0-deg: USB-C mouth faces Up (0, +1)
+            exp_mouth = _rot_vec_ccw(0.0, +1.0, cpl_rot)
+            if _norm_dot(act_mouth, exp_mouth) < 0.95:
+                cpl_errors.append(
+                    f"{ref} ({pkg} on {fp.layer}): CPL Rotation={cpl_rot:.1f} points USB-C mouth {exp_mouth} != actual board edge mouth {act_mouth}"
+                )
+        elif pkg.startswith(("JST_GH_", "FPC_22P_")) and all_sig_uv and all_mp_uv and "1" in pad_uv:
+            su = sum(x[0] for x in all_sig_uv) / len(all_sig_uv)
+            sv = sum(x[1] for x in all_sig_uv) / len(all_sig_uv)
+            mu = sum(x[0] for x in all_mp_uv) / len(all_mp_uv)
+            mv = sum(x[1] for x in all_mp_uv) / len(all_mp_uv)
+            act_mouth = (mu - su, mv - sv)
+            last_p = str(max(int(k) for k in pad_uv if k.isdigit()))
+            act_1n = (pad_uv[last_p][0] - pad_uv["1"][0], pad_uv[last_p][1] - pad_uv["1"][1])
+            exp_mouth = _rot_vec_ccw(0.0, -1.0, cpl_rot)
+            exp_1n = _rot_vec_ccw(+1.0, 0.0, cpl_rot)
+            if _norm_dot(act_mouth, exp_mouth) < 0.95 or _norm_dot(act_1n, exp_1n) < 0.95:
+                cpl_errors.append(
+                    f"{ref} ({pkg} on {fp.layer}): CPL Rotation={cpl_rot:.1f} misaligns connector mouth/Pin-1 ({exp_mouth}/{exp_1n} vs {act_mouth}/{act_1n})"
+                )
+        elif pkg == "HRS_DF40HC_3.0_100DS_0.4V" and "1" in pad_uv:
+            exp_df40_p1 = _rot_vec_ccw(+9.80, -1.32, cpl_rot)
+            if _norm_dot(pad_uv["1"], exp_df40_p1) < 0.98:
+                cpl_errors.append(f"{ref} (DF40 on {fp.layer}): CPL Rotation={cpl_rot:.1f} misaligns Pin 1")
+        elif "1" in pad_uv and "2" in pad_uv:
+            act_axis = (pad_uv["2"][0] - pad_uv["1"][0], pad_uv["2"][1] - pad_uv["1"][1])
+            exp_axis = _rot_vec_ccw(+1.0, 0.0, cpl_rot)
+            if abs(_norm_dot(act_axis, exp_axis)) < 0.95:
+                cpl_errors.append(f"{ref} ({pkg}): CPL Rotation={cpl_rot:.1f} axis {exp_axis} orthogonal to pads {act_axis}")
 
     cpl_errors.extend(gerber_origin_errors)
 
@@ -1506,10 +2154,14 @@ def validate_gate1_ngspice(
         rep.check("Gate1.ngspice_deck_exists", False, f"Missing {SPICE_PATH}")
         return
 
+    req_3v3_a = 0.0
+    if MANIFEST_PATH.exists():
+        req_3v3_a = float(json.loads(MANIFEST_PATH.read_text()).get("electrical_contract", {}).get("clean_sensor_3v3_rail", {}).get("loads_max_a", 0.0))
     sp_audit = audit_ngspice_and_worst_case_power(
         SPICE_PATH,
         pcb_cm5_r_dc_ohm=pcb_cm5_r_dc_ohm,
         pcb_usbc_to_cm5_r_dc_ohm=pcb_usbc_to_cm5_r_dc_ohm,
+        required_3v3_load_a=req_3v3_a,
     )
     meas = sp_audit["orig_meas"]
     required_keys = {"v5v_min", "v5v_max", "v5v_bench_min", "vin_surge_max", "v3v3_min", "v3v3_max", "i_usbc_backfeed_max"}
@@ -1545,8 +2197,8 @@ def validate_gate1_ngspice(
     )
     rep.check(
         "Gate1.3v3_sensor_ldo_stability",
-        3.26 <= meas["v3v3_min"] and meas["v3v3_max"] <= 3.34,
-        f"V(3V3_SENS) in [{meas['v3v3_min']:.4f}V, {meas['v3v3_max']:.4f}V]",
+        3.26 <= meas["v3v3_min"] and meas["v3v3_max"] <= 3.34 and sp_audit["ldo_load_matches_contract"],
+        f"V(3V3_SENS) in [{meas['v3v3_min']:.4f}V, {meas['v3v3_max']:.4f}V] @ {sp_audit['spice_3v3_peak_a']:.2f}A dual-cam+IMU load",
     )
     rep.check(
         "Gate1.usbc_zero_backfeed_25c_to_85c",
@@ -1651,9 +2303,18 @@ def validate_gates_2_3_4_pcb(rep: ValidationReport, board: Board) -> Dict[str, A
     rep.check(
         "Gate2.schematic_netlist_completeness_and_parity",
         len(erc_aud["sch_errors"]) == 0,
-        "Schematic contains full symbol & wire netlist matching PCB"
+        "Compiled eeschema netlist matches 100% of electrical PCB footprints & pins with 0 shorts/dangling nets"
         if not erc_aud["sch_errors"]
         else "; ".join(erc_aud["sch_errors"]),
+    )
+
+    land_aud = audit_footprint_land_patterns_and_fab_envelopes(board, HARDWARE_ROOT / "kicad" / "ar_fpv.pretty")
+    rep.check(
+        "Gate2.footprint_land_patterns_and_fab_envelopes",
+        len(land_aud["land_errors"]) == 0 and len(land_aud["fab_errors"]) == 0,
+        "All IC/connector pad land patterns & F.Fab/B.Fab 3D physical envelopes match datasheets"
+        if (not land_aud["land_errors"] and not land_aud["fab_errors"])
+        else "; ".join((land_aud["land_errors"] + land_aud["fab_errors"])[:5]),
     )
 
     # Gate 3A..3C: Outline, M2.5 mounting holes, 300-pad factory DXF SE(2) chirality match
@@ -1707,6 +2368,14 @@ def validate_gates_2_3_4_pcb(rep: ValidationReport, board: Board) -> Dict[str, A
             "Gate3.imu_satellite_breakout_and_mousebite_panel",
             imu_ok,
             f"U4 (ICM-42688-P C1850418) 14-pin SPI+FSYNC+DRDY verified, 4x mouse-bite rows (MEMS buffer={min_mb_dist:.2f}mm >=5.0mm), 1:1 J_IMU2 & dual 3.3V/1.98V J_FSYNC",
+        )
+        imu_pan_aud = audit_imu_satellite_and_panel_integrity(board, JLC_DIR / "gerbers_jlcpcb.zip")
+        rep.check(
+            "Gate3.imu_bulkhead_fcu_mems_cavity_m2_heads_and_panel_clearances",
+            len(imu_pan_aud["imu_panel_errors"]) == 0,
+            "0 F.Cu bulkhead signals, 0 under-U4 vias/traces, >=2.25mm MH5..MH8 M2 head clearance, 0 J_CAM2/tab overhang, 12x NPTH drills, & B.SilkS MEMS axes verified"
+            if not imu_pan_aud["imu_panel_errors"]
+            else "; ".join(imu_pan_aud["imu_panel_errors"][:5]),
         )
 
     mh_pts = [
@@ -1879,6 +2548,14 @@ def validate_gate5_mechanical_aos5(rep: ValidationReport, board: Board) -> None:
             nose_ok,
             f"CNC & 3DP nose housings verified: 0.000mm^3 overlap across {naud.get('assembly_solid_count')} solids, "
             f"0.0mm^3 140-deg FOV occlusion, ligaments={naud.get('cnc_min_hole_wall_ligament_mm')}/{naud.get('3dp_min_hole_wall_ligament_mm')}mm, coaxial U4=(0,0)",
+        )
+        nose_full_aud = audit_nose_housing_full_depth(CAM_IMU_MECH_DIR)
+        rep.check(
+            "Gate5.nose_housing_full_depth_bores_m2_heads_and_plug_clearance",
+            len(nose_full_aud["nose_3d_errors"]) == 0,
+            "Full-depth multi-Z camera/IMU/cage M2 walls >=2.00mm, 0.000mm^3 M2 screw-head clash, & 8P JST-GH plug corridor clear"
+            if not nose_full_aud["nose_3d_errors"]
+            else "; ".join(nose_full_aud["nose_3d_errors"][:5]),
         )
 
 

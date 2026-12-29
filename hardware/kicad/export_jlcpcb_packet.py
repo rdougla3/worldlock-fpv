@@ -61,12 +61,14 @@ ORIGIN_X = 71.0
 ORIGIN_Y = 121.0
 CX = 100.0
 CY = 100.0
-IMU_CX = 106.0
+IMU_CX = 118.20
 IMU_CY = 66.5
 IMU_W = 18.6
 IMU_H = 19.0
+TAB_W_X0 = 111.00
+TAB_E_X0 = 122.40
 
-# Datasheet physical 3D package envelopes (X_mm, Y_mm, Z_height_mm) in footprint local coordinates
+# Datasheet physical 3D package envelopes (X_mm, Y_mm, Z_height_mm) in footprint 0-deg local coordinates
 PACKAGE_3D_DIMS_MM: Dict[str, Tuple[float, float, float]] = {
     "HRS_DF40HC_3.0_100DS_0.4V":              (22.20, 3.60, 3.00),
     "FPC_22P_0.5mm_AFC01-S22FCA-00":          (16.40, 5.20, 2.05),
@@ -75,12 +77,12 @@ PACKAGE_3D_DIMS_MM: Dict[str, Tuple[float, float, float]] = {
     "JST_GH_SM04B-GHS-TB":                    (8.25,  4.55, 4.05),
     "JST_GH_SM03B-GHS-TB":                    (7.00,  4.55, 4.05),
     "USB_C_Receptacle_HRO_TYPE-C-31-M-12":    (8.94,  7.30, 3.26),
-    "SW_SPST_TS-1187A":                       (5.10,  3.80, 1.80),
-    "ESOP-8_3.9x4.9mm_P1.27mm_EP":            (4.00,  5.00, 1.65),
-    "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y": (2.50,  3.00, 0.91),
-    "SOT-583-8":                              (1.60,  2.10, 0.60),
-    "SOT-23-5":                               (2.90,  2.95, 1.25),
-    "SOT-23-6":                               (2.90,  2.95, 1.25),
+    "SW_SPST_TS-1187A":                       (5.10,  5.10, 1.80),
+    "ESOP-8_3.9x4.9mm_P1.27mm_EP":            (3.90,  4.90, 1.65),
+    "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y": (3.00,  2.50, 0.91),
+    "SOT-583-8":                              (1.20,  2.10, 0.60),
+    "SOT-23-5":                               (1.60,  2.90, 1.25),
+    "SOT-23-6":                               (1.60,  2.90, 1.25),
     "SMD_IND_7066":                           (7.00,  6.60, 3.00),
     "SMD_SMB":                                (4.60,  3.60, 2.30),
     "SMD_SMA":                                (4.50,  2.70, 2.20),
@@ -91,10 +93,11 @@ PACKAGE_3D_DIMS_MM: Dict[str, Tuple[float, float, float]] = {
 
 # Verified EasyEDA / JLCPCB 3D SMT library 0-deg tape-and-reel rotation offsets relative to ar_fpv.pretty
 PACKAGE_JLC_ROT_OFFSET_DEG: Dict[str, float] = {
-    "ESOP-8_3.9x4.9mm_P1.27mm_EP": 270.0,
-    "SOT-583-8":                   270.0,
-    "SOT-23-6":                    270.0,
-    "SOT-23-5":                    180.0,
+    "ESOP-8_3.9x4.9mm_P1.27mm_EP":         270.0,
+    "SOT-583-8":                           270.0,
+    "SOT-23-6":                            270.0,
+    "SOT-23-5":                            270.0,
+    "USB_C_Receptacle_HRO_TYPE-C-31-M-12": 180.0,
 }
 
 
@@ -115,6 +118,20 @@ def _local_to_board_xy(fp_x: float, fp_y: float, fp_deg: float, lx: float, ly: f
     th = math.radians(fp_deg)
     c, s = math.cos(th), math.sin(th)
     return fp_x + (lx * c + ly * s), fp_y + (-lx * s + ly * c)
+
+
+def _fp_fab_board_center(fp: Any) -> Tuple[float, float]:
+    """Returns true physical 3D housing centroid (`F.Fab`/`B.Fab` rect if present, else `CrtYd`, else origin)."""
+    fp_deg = float(fp.position.angle or 0.0)
+    fab_rects = [
+        gi for gi in fp.graphicItems
+        if hasattr(gi, "start") and hasattr(gi, "end") and "Fab" in getattr(gi, "layer", "")
+    ]
+    if fab_rects:
+        rcx = 0.5 * (fab_rects[0].start.X + fab_rects[0].end.X)
+        rcy = 0.5 * (fab_rects[0].start.Y + fab_rects[0].end.Y)
+        return _local_to_board_xy(fp.position.X, fp.position.Y, fp_deg, rcx, rcy)
+    return _fp_courtyard_board_center(fp)
 
 
 def _fp_courtyard_board_center(fp: Any) -> Tuple[float, float]:
@@ -209,7 +226,7 @@ def export_populated_step_and_svgs(board: Board) -> int:
     panel_imu_offset = Pos(IMU_CX - CX, CY - IMU_CY, 0.0)
     panel_solids = [bp_carrier_fr4.part, panel_imu_offset * bp_imu_fr4.part]
     # Add the two 3.0x3.0 mm breakaway tabs in panel STEP preview
-    for tx_c in (99.80, 112.20):
+    for tx_c in (TAB_W_X0 + 1.50, TAB_E_X0 + 1.50):
         tab_solid = Pos(tx_c - CX, CY - 77.50, 0.0) * Box(3.0, 3.0, 1.60, align=(Align.CENTER, Align.CENTER, Align.MIN))
         panel_solids.append(tab_solid)
 
@@ -220,7 +237,7 @@ def export_populated_step_and_svgs(board: Board) -> int:
         if dims is None:
             continue
         bx, by, bz = dims
-        bcx, bcy = _fp_courtyard_board_center(fp)
+        bcx, bcy = _fp_fab_board_center(fp)
         fp_deg = float(fp.position.angle or 0.0)
         is_bot = fp.layer == "B.Cu"
         is_imu_sub = (fp.position.Y < 77.5)
@@ -291,7 +308,7 @@ def render_pcb_inspection_pngs(board: Board) -> None:
             linewidth=1.6, edgecolor="#eab308", facecolor="#103824",
         )
         ax.add_patch(imu_bg)
-        for tx0 in (98.30, 110.70):
+        for tx0 in (TAB_W_X0, TAB_E_X0):
             ax.add_patch(mpatches.Rectangle((tx0, 76.0), 3.0, 3.0, linewidth=1.2, edgecolor="#eab308", facecolor="#103824"))
 
         # Draw In2.Cu faint reference traces
@@ -374,7 +391,7 @@ def render_pcb_inspection_pngs(board: Board) -> None:
             linewidth=1.8, edgecolor="#eab308", facecolor="#143326",
         )
     )
-    for tx0 in (98.30, 110.70):
+    for tx0 in (TAB_W_X0, TAB_E_X0):
         ax2.add_patch(mpatches.Rectangle((tx0, 76.0), 3.0, 3.0, linewidth=1.3, edgecolor="#eab308", facecolor="#143326"))
     for fp in board.footprints:
         ref, _ = _fp_ref_val(fp)
@@ -425,7 +442,7 @@ def render_pcb_inspection_pngs(board: Board) -> None:
     ax2.set_xlim(69.5, 130.5)
     ax2.set_ylim(122.5, 55.0)
     ax2.set_aspect("equal")
-    ax2.set_title("REV 0.2 BOTTOM SILKSCREEN, POLARITY BARS, PORT LEGENDS & Ø7.4mm POST KEEPOUTS", color="#f8fafc", fontsize=10, fontweight="bold")
+    ax2.set_title("REV 0.3 BOTTOM SILKSCREEN, POLARITY BARS, PORT LEGENDS & Ø7.4mm POST KEEPOUTS", color="#f8fafc", fontsize=10, fontweight="bold")
     ax2.tick_params(colors="#94a3b8", labelsize=7)
     plt.tight_layout()
     fig2.savefig(str(JLC_DIR / "silk_bot_preview.png"), dpi=200)
@@ -449,7 +466,7 @@ def render_pcb_inspection_pngs(board: Board) -> None:
             linewidth=1.8, edgecolor="#eab308", facecolor="#143326",
         )
     )
-    for tx0 in (98.30, 110.70):
+    for tx0 in (TAB_W_X0, TAB_E_X0):
         ax3.add_patch(mpatches.Rectangle((tx0, 76.0), 3.0, 3.0, linewidth=1.3, edgecolor="#eab308", facecolor="#143326"))
     for fp in board.footprints:
         ref, _ = _fp_ref_val(fp)
@@ -477,7 +494,7 @@ def render_pcb_inspection_pngs(board: Board) -> None:
     ax3.set_xlim(69.5, 130.5)
     ax3.set_ylim(122.5, 55.0)
     ax3.set_aspect("equal")
-    ax3.set_title("REV 0.2 TOP SILKSCREEN & ORANGE PI CM5 DF40 MEZZANINE PADS", color="#f8fafc", fontsize=10, fontweight="bold")
+    ax3.set_title("REV 0.3 TOP SILKSCREEN & ORANGE PI CM5 DF40 MEZZANINE PADS", color="#f8fafc", fontsize=10, fontweight="bold")
     ax3.tick_params(colors="#94a3b8", labelsize=7)
     plt.tight_layout()
     fig3.savefig(str(JLC_DIR / "silk_top_preview.png"), dpi=200)
@@ -526,7 +543,8 @@ def export_bom_and_cpl(board: Board) -> Tuple[int, int]:
 
         is_bot = fp.layer == "B.Cu"
         layer_str = "Bottom" if is_bot else "Top"
-        bcx, bcy = _fp_courtyard_board_center(fp)
+        # Use footprint (0, 0) pad-bbox / Fab-centered pick-and-place origin
+        bcx, bcy = fp.position.X, fp.position.Y
         mid_x = round(bcx - ORIGIN_X, 4)
         mid_y = round(ORIGIN_Y - bcy, 4)
         raw_deg = float(fp.position.angle or 0.0)
@@ -570,7 +588,7 @@ def main() -> None:
     render_pcb_inspection_pngs(board)
     export_strict_drc_report()
     print(
-        f"Exported Rev 0.2 JLCPCB packet to {JLC_DIR}: {gzip.name}, {n_lines} BOM lines, "
+        f"Exported Rev 0.3 JLCPCB packet to {JLC_DIR}: {gzip.name}, {n_lines} BOM lines, "
         f"{n_parts} SMD placements, populated 3D STEP ({n_solids} solids), SVGs, DRC report, & PNGs."
     )
 

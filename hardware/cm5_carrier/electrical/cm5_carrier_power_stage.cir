@@ -1,8 +1,8 @@
-* WorldLock FPV (ar_fpv) — Orange Pi CM5 Minimalistic Carrier Power Stage Verification (Rev 0.2)
+* WorldLock FPV (ar_fpv) — Orange Pi CM5 Minimalistic Carrier Power Stage Verification (Rev 0.3)
 * Energy-conserving SPICE verification of:
 *   1) 6S LiPo (22.2V nom) -> SCT2450STER 5A Sync Buck (+5V_BUCK = 5.192V via R1=54.9k/R2=10.0k)
-*      -> U3 LM66200DRLR (41 mOhm Dual Ideal Diode Power Mux) -> +5V_SYS (CM5 + LP5907 3.3V LDO),
-*      while +5V_BUCK directly feeds BL-M8812EU2 WFB-ng RF TX (1.80A) + UM980 RTK (0.18A) = 4.32A total burst.
+*      -> U3 LM66200DRLR (41 mOhm Dual Ideal Diode Power Mux) -> +5V_SYS (CM5 + RT9013-33GB 500mA 3.3V LDO),
+*      while +5V_BUCK directly feeds BL-M8812EU2 WFB-ng RF TX (1.80A) + UM980 RTK (0.18A) = 4.44A total burst.
 *      Includes coupled buck input current sink (eta = 88%) and extracted 1oz B.Cu PCB trace resistance.
 *   2) 18.0V Depleted 6S across 0.45-ohm skinny bench PSU cord with true input power draw (I_in ~ 1.38A).
 *   3) USB-C Bench-Only MASKROM Flashing (V_6S = 0V, V_USBC = 4.95V, 0.10R USB-C cable -> U3 Ch2 41 mOhm):
@@ -57,7 +57,7 @@ C_OUT_B       V5V_BB     0         110u IC=5.192
 I_LOAD_BP     V5V_BB     0         PULSE(0.39 1.98 2m 4u 4u 14m 50m)
 R_MUX_B       V5V_BB     V5V_BMUX  0.041
 R_PCB_B       V5V_BMUX   V5V_BENCH 0.012
-I_LOAD_BCM5   V5V_BENCH  0         PULSE(0.61 2.34 2m 4u 4u 14m 50m)
+I_LOAD_BCM5   V5V_BENCH  0         PULSE(0.61 2.46 2m 4u 4u 14m 50m)
 
 * --- 5. USB-C Bench-Only MASKROM Flashing Subcircuit (V_6S = 0V, V_USBC = 4.95V -> U3 Ch2 41mOhm -> CM5 + U2 only) ---
 V_USBC_BENCH  N_UB       0         DC 4.95
@@ -67,12 +67,12 @@ C_UB_SYS      V5V_UBM    0         66u IC=4.85
 R_UB_PCB      V5V_UBM    V5V_FLASH 0.012
 I_UB_FLASH    V5V_FLASH  0         PULSE(0.55 1.24 2m 10u 10u 10m 30m)
 
-* --- 6. U2: LP5907MFX-3.3 Ultra-Low-Noise Sensor LDO (+3V3_SENS, Power-Conserving Input Draw from +5V_SYS) ---
+* --- 6. U2: RT9013-33GB 500mA Low-Noise Sensor LDO (+3V3_SENS, Dual MIPI Cameras + ICM-42688-P = 0.36A Peak) ---
 B_IIN_LDO     V5V_MUX    0         I = { max(0.0, -I(B_LDO_3V3)) }
-B_LDO_3V3     N_LDO_INT  0         V = { min(max(0.0, V(V5V_SYS) - 0.12), 3.300 + 40.0*(3.300 - V(V3V3_SENS))) }
-R_LDO_OUT     N_LDO_INT  V3V3_SENS 0.035
+B_LDO_3V3     N_LDO_INT  0         V = { min(max(0.0, V(V5V_SYS) - 0.18), 3.300 + 45.0*(3.300 - V(V3V3_SENS))) }
+R_LDO_OUT     N_LDO_INT  V3V3_SENS 0.030
 C_LDO_OUT     V3V3_SENS  0         10u IC=3.30
-I_LOAD_SENS   V3V3_SENS  0         PULSE(0.10 0.22 3m 2u 2u 10m 50m)
+I_LOAD_SENS   V3V3_SENS  0         PULSE(0.16 0.36 3m 2u 2u 10m 50m)
 
 .tran 10u 22m UIC
 

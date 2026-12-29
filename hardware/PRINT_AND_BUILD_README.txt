@@ -100,8 +100,8 @@ B. Arducam B0429 + ICM-42688-P Nose Housing (`camera_imu_nose_assembly/` — 12 
      * 3DP Version : Press 4x M2 knurled brass heat-set inserts (3.2 mm OD x 4.0 mm L)
                      flush into the Ø3.20 x 4.20 mm front corner pockets, then secure with
                      4x M2 x 6 mm SHCS/BHCS + 4x M2 x 0.5 mm nylon insulating washers.
-     * CNC Version : Tap M2x0.4 into the 4x Ø1.60 mm bores; use 4x M2 x 6 mm SHCS/BHCS +
-                     4x M2 x 0.5 mm nylon washers + purple Loctite 222.
+     * CNC Version : Tap M2x0.4 into the 4x Ø1.60 x 4.60 mm blind bores; use 4x M2 x 6 mm SHCS/BHCS +
+                     4x M2 x 0.5 mm nylon washers + purple Loctite 222 (3.90 mm thread engagement).
    - Rear ICM-42688-P Satellite PCB (4x blind holes, 4.20 mm deep at Z = 0.00 mm):
      * 3DP Version : Direct self-tap into Ø1.80 x 4.20 mm bores (no heat-set insert here so
                      the 2.24 mm outer wall to the 19.88 mm cage cheek never heat-bulges) using
