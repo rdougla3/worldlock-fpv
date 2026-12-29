@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(AR_FPV_BUILD_TESTS "Build Milestone unit tests" ON)
 option(AR_FPV_ENABLE_VULKAN "Enable Vulkan compositor and display presenters" ON)
 option(AR_FPV_ENABLE_DRM "Enable Linux DRM/KMS direct lease presenter" ON)
+option(AR_FPV_BUILD_GROUNDSTATION "Build Linux groundstation daemon" ON)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
@@ -93,6 +94,10 @@ add_subdirectory(sim/loopback_profiler)
 add_subdirectory(tools/pad_calibrator)
 add_subdirectory(tools/perf_analyzer)
 add_subdirectory(tools/arena_mapper)
+
+if(AR_FPV_BUILD_GROUNDSTATION)
+  add_subdirectory(groundstation/daemon)
+endif()
 
 if(AR_FPV_BUILD_TESTS)
   enable_testing()

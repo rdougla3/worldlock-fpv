@@ -12,13 +12,9 @@
 #include "ar_fpv/camera_intrinsics.hpp"
 #include "ar_fpv/occlusion_provider.hpp"
 #include "ar_fpv/synced_frame_packet.hpp"
+#include "virtual_entity_geometry.hpp"
 
 namespace ar_fpv {
-
-struct ColoredVertexEnu {
-  Eigen::Vector3f pos_enu_m = Eigen::Vector3f::Zero();
-  Eigen::Vector4f rgba{1.0f, 1.0f, 1.0f, 1.0f};
-};
 
 struct VulkanRenderMetrics {
   std::string gpu_name;

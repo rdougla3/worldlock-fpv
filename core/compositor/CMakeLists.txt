@@ -1,5 +1,8 @@
+find_package(nlohmann_json REQUIRED)
+
 add_library(ar_fpv_compositor
   ar_compositor_engine.cpp
+  virtual_entity_geometry.cpp
   $<$<BOOL:${AR_FPV_ENABLE_VULKAN}>:vulkan_multiview_pipeline.cpp>
 )
 target_include_directories(ar_fpv_compositor PUBLIC
@@ -8,6 +11,7 @@ target_include_directories(ar_fpv_compositor PUBLIC
 target_link_libraries(ar_fpv_compositor PUBLIC
   ar_fpv_interfaces
   ar_fpv_camera_models
+  nlohmann_json::nlohmann_json
 )
 
 if(AR_FPV_ENABLE_VULKAN)

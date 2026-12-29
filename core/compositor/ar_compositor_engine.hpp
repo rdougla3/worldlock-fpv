@@ -10,6 +10,7 @@
 #include "ar_fpv/occlusion_provider.hpp"
 #include "ar_fpv/synced_frame_packet.hpp"
 #include "policy_beta_coaster.hpp"
+#include "virtual_entity_geometry.hpp"
 
 namespace ar_fpv {
 
@@ -35,6 +36,29 @@ class ArCompositorEngine {
   void set_occlusion_provider(IOcclusionProvider* occ) noexcept { occlusion_provider_ = occ; }
   void set_display_presenter(IDisplayPresenter* pres) noexcept { display_presenter_ = pres; }
   void set_virtual_gates(std::vector<VirtualGateEntity> gates) { gates_ = std::move(gates); }
+  void set_scene_entities(std::vector<VirtualSceneEntity> entities) {
+    std::lock_guard<std::mutex> lk(entities_mu_);
+    scene_entities_ = std::move(entities);
+  }
+  void update_target_gate_highlight(int target_sequence_idx, int cleared_pulse_sequence_idx = -1) {
+    std::lock_guard<std::mutex> lk(entities_mu_);
+    for (auto& e : scene_entities_) {
+      if (e.category != "gate") continue;
+      if (e.sequence_index == cleared_pulse_sequence_idx) {
+        e.highlight = EntityHighlightState::kClearedPulse;
+      } else if (e.sequence_index == target_sequence_idx) {
+        e.highlight = EntityHighlightState::kNextTarget;
+      } else {
+        e.highlight = EntityHighlightState::kUpcoming;
+      }
+    }
+  }
+  void evaluate_scene_triangles(
+      std::uint64_t t_exp_mid_us,
+      std::vector<ColoredVertexEnu>& out_tris) const {
+    std::lock_guard<std::mutex> lk(entities_mu_);
+    VirtualEntityGeometryBuilder::build_scene_triangles(scene_entities_, t_exp_mid_us, out_tris);
+  }
 
   // Computes the 4 view-projection matrices (world ENU -> face RDF -> Vulkan [0,1] Clip Space)
   // for the 4-face 2x2 tilted-frustum VK_KHR_multiview pass.
@@ -50,6 +74,8 @@ class ArCompositorEngine {
   IOcclusionProvider* occlusion_provider_ = nullptr;
   IDisplayPresenter* display_presenter_ = nullptr;
   std::vector<VirtualGateEntity> gates_;
+  mutable std::mutex entities_mu_;
+  std::vector<VirtualSceneEntity> scene_entities_;
 };
 
 }  // namespace ar_fpv

@@ -113,3 +113,11 @@ if(TARGET ar_fpv_arena_mapper_lib AND AR_FPV_ENABLE_VULKAN)
   )
   add_test(NAME test_arena_mapper COMMAND test_arena_mapper)
 endif()
+
+if(TARGET ar_fpv_gsd_lib)
+  add_executable(test_groundstation_daemon test_groundstation_daemon.cpp)
+  target_link_libraries(test_groundstation_daemon PRIVATE
+    ar_fpv_gsd_lib
+  )
+  add_test(NAME test_groundstation_daemon COMMAND test_groundstation_daemon)
+endif()

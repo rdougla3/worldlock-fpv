@@ -21,4 +21,11 @@ __pycache__/
 sim/isaac_pegasus/generated/
 sim/grader/generated/
 sim/benchmark/generated/
+groundstation/app/node_modules/
+groundstation/app/dist/
+groundstation/app/test-results/
+groundstation/app/playwright-report/
+groundstation/app/src-tauri/target/
+*.tsbuildinfo
+
 

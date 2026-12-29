@@ -18,6 +18,7 @@ struct ResolvedRenderPose {
   bool hud_tracking_warning = false;
   float ar_opacity = 0.0f;
   std::uint32_t coasted_frames = 0;
+  std::uint64_t resolved_t_exp_mid_us = 0;
   Sophus::SE3d T_world_cam{};
   Sophus::SE3d T_world_body{};
 };
@@ -340,6 +341,7 @@ class PolicyBetaCoaster {
       out.hud_tracking_warning = false;
       out.ar_opacity = 1.0f;
       out.coasted_frames = 0;
+      out.resolved_t_exp_mid_us = sei.t_exp_mid_us;
       out.T_world_cam = last_T_world_cam_;
       out.T_world_body = last_T_world_body_;
       return out;
@@ -399,6 +401,8 @@ class PolicyBetaCoaster {
     out.hud_tracking_warning = false;
     out.ar_opacity = (coasted_frames_ == 1) ? 1.0f : 0.85f;
     out.coasted_frames = coasted_frames_;
+    out.resolved_t_exp_mid_us =
+        last_t_exp_mid_us_ + static_cast<std::uint64_t>(std::llround(coasted_time_s_ * 1e6));
     out.T_world_cam = last_T_world_cam_;
     out.T_world_body = last_T_world_body_;
     return out;
