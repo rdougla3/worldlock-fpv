@@ -47,7 +47,7 @@ from build123d import (
 )
 
 HERE = Path(__file__).resolve().parent
-CARRIER_STEP = HERE.parent / "kicad" / "opi_cm5_minimal_carrier.step"
+CARRIER_STEP = HERE.parent.parent / "kicad" / "opi_cm5_minimal_carrier.step"
 
 # =============================================================================
 # Named Parametric Engineering Constants (mm) — Zero Magic Literals

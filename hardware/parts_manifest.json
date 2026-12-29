@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.2",
+  "project_id": "ar_fpv_opi_cm5_minimal_carrier_and_imu_panel_v1_rev03",
+  "target_airframe": "AOS 5 V5.1 (5-inch 6S Freestyle/Race Frame, 32.0 mm top-plate standoff width, 20.0 mm 7075-T6 front aluminum camera cage)",
+  "selected_camera": {
+    "sku": "Arducam B0429 (UC-846 Core)",
+    "sensor": "onsemi AR0234CS (2.3 MP 1920x1200, 1/2.6-inch Color Global Shutter, 3.0 um pixel, RAW10 2-lane MIPI CSI-2, 720p120 / 1080p60-90)",
+    "lens": "Metal M12 Equidistant Fisheye Lens (1/2.5-inch image circle, f = 1.8-2.1 mm, 130-140 deg HFOV, IR-cut, Loctite 222 lock-ring)",
+    "pcb_dimensions_mm": [38.0, 38.0, 1.6],
+    "mounting_hole_grids_mm": [[34.0, 34.0], [28.0, 28.0]],
+    "external_trigger": "XVS + GND pads on UC-846 (1.8 V - 3.3 V dual-logic compatible; wired to J_FSYNC FSIN_3V3 + GND on ICM-42688-P nose satellite PCB)",
+    "availability": "In stock at DigiKey, Amazon (Arducam Official Store), Arducam Direct, Welectron, and Botland"
+  },
+  "target_som": {
+    "name": "Orange Pi CM5 (8GB LPDDR4X + 32GB eMMC, Rockchip RK3588S)",
+    "dimensions_mm": [55.0, 40.0, 1.6],
+    "mounting_hole_grid_mm": [48.0, 33.0],
+    "mounting_hole_drill_mm": 2.7,
+    "b2b_connectors": "3x Hirose DF40HC(3.0)-100DS-0.4V(51) (U-shaped: JP1 bottom, JP2 top, JP3 left; NOT electrically compatible with Radxa CM5)",
+    "vbus_input_spec_v": [4.75, 5.25],
+    "vbus_pins_jp1": [77, 79, 81, 83, 85, 87],
+    "gpio_vref_pin_jp1": 78,
+    "vcc_3v3_s3_pins_jp1": [84, 86],
+    "strict_1v8_only_banks": ["GPIO0_*", "GPIO3_*", "GPIO1_C0..C7", "GPIO1_D0..D5"],
+    "verified_3v3_banks_when_vref_3v3": ["GPIO4_*", "GPIO1_A0..A7", "GPIO1_B0..B7", "GPIO1_D6..D7"]
+  },
+  "electrical_contract": {
+    "battery_pack": "6S LiPo (18.0 V depleted .. 22.2 V nominal .. 25.2 V full charge; active-braking surges clamped by SMBJ28A TVS < 33.5 V across 3x 10uF 50V 1206 MLCCs)",
+    "primary_5v_rail": {
+      "net_name": "+5V_BUCK",
+      "som_muxed_net_name": "+5V_SYS",
+      "nominal_voltage_v": 5.192,
+      "feedback_divider": "R1=54.9k 1% (C23077) / R2=10.0k 1% (C25804) on VFB=0.800V",
+      "output_bulk_bank": "4x 22uF 25V X5R 0805 (C45783) + 1x 47uF 10V X5R 1206 (C96123)",
+      "allowed_transient_window_v": [4.80, 5.25],
+      "regulator_continuous_limit_a": 5.0,
+      "loads": [
+        {"load": "Orange Pi CM5 (RK3588S H.265 MPP encode + 1kHz Pose + Pad PnP) via +5V_SYS", "idle_a": 0.45, "peak_a": 2.10},
+        {"load": "BL-M8812EU2 (RTL8812EU 29 dBm 5.8 GHz WFB-ng TX via J_WFB on +5V_BUCK)", "idle_a": 0.25, "peak_a": 1.80},
+        {"load": "Unicore UM980 Multi-Band RTK + Active Helical LNA via J_RTK on +5V_BUCK", "idle_a": 0.14, "peak_a": 0.18},
+        {"load": "LP5907-3.3 Sensor LDO (Arducam AR0234CS GS Cam + ICM-42688-P SPI IMU) via +5V_SYS", "idle_a": 0.16, "peak_a": 0.24}
+      ],
+      "simultaneous_peak_current_a": 4.32,
+      "headroom_margin_a": 0.68
+    },
+    "clean_sensor_3v3_rail": {
+      "net_name": "+3V3_SENS",
+      "nominal_voltage_v": 3.30,
+      "regulator_limit_a": 0.25,
+      "loads_max_a": 0.20,
+      "purpose": "Ultra-low-noise (< 15 uVrms) isolated 3.3V supply feeding J_CAM Pin 22 (Arducam AR0234CS) and J_IMU Pin 1 (housing-bolted ICM-42688-P 1kHz SPI IMU)"
+    },
+    "anti_backfeed_isolation": {
+      "mechanism": "U3 LM66200DRLR (TI 2.5A/ch 41mOhm Dual Ideal Diode Power Mux, LCSC C3235556) automatic switchover between +5V_BUCK (+5.19 V) and USB-C VBUS (+5.00 V) into +5V_SYS (+5.19 V unloaded / 5.09 V peak), isolating +5V_BUCK peripherals (WFB-ng + RTK) during USB-C bench flashing",
+      "simultaneous_6s_and_laptop_usbc_safe": true,
+      "max_reverse_leakage_ua": 50.0,
+      "bench_usbc_only_maskrom_flashing_supported": true
+    },
+    "logic_domain_audit": {
+      "drone_peripheral_io_voltage_v": 3.3,
+      "gpio_vref_strapping": "JP1-78 (GPIO_VREF) tied via R3 (0R 0603) to JP1-84/86 (VCC_3V3_S3)",
+      "usbc_vbusdet_sensing": "USBC_VBUS scaled via R20=10.0k (C25804) / R21=15.0k (C22809) to 3.00V on JP1-40 (GPIO1_A6 3.3V domain) for Linux OTG/ADB cable detect",
+      "all_external_signals_on_verified_3v3_pins": true
+    }
+  },
+  "subsystems_and_alternatives": [
+    {
+      "role": "B2B_SOM_RECEPTACLES",
+      "designators": ["JP1", "JP2", "JP3"],
+      "primary_mpn": "SH-40HC(3.0)-100DS-0.4V(51)",
+      "lcsc_part": "C56379534",
+      "package": "HRS_DF40HC_3.0_100DS_0.4V",
+      "qty": 3,
+      "drop_in_alternatives": [
+        {"mpn": "DF40HC(3.0)-100DS-0.4V(51)", "lcsc_part": "C424649", "note": "Pin-identical Hirose 3.0mm stack-height 100P 0.4mm receptacle"},
+        {"mpn": "DF40HC(3.5)-100DS-0.4V(51)", "lcsc_part": "C506562", "note": "Pin-identical Hirose 3.5mm stack-height variant — pair with 3.5mm M2.5 spacer"}
+      ]
+    },
+    {
+      "role": "6S_SYNC_BUCK_5V_5A",
+      "designators": ["U1"],
+      "primary_mpn": "SCT2450STER",
+      "lcsc_part": "C509400",
+      "package": "ESOP-8_3.9x4.9mm_P1.27mm_EP",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "SCT2450QSTER", "lcsc_part": "C2929524", "note": "Automotive-grade pin-identical 36V 5A synchronous ESOP-8"},
+        {"mpn": "TPS54540BDDA", "lcsc_part": "C99710", "note": "Pin-compatible 42V 5A step-down converter in HSOIC-8-EP"}
+      ]
+    },
+    {
+      "role": "DUAL_IDEAL_DIODE_POWER_MUX",
+      "designators": ["U3"],
+      "primary_mpn": "LM66200DRLR",
+      "lcsc_part": "C3235556",
+      "package": "SOT-583-8",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "TPS2116DRLR", "lcsc_part": "C3235557", "note": "Pin-compatible 2.5A 40mOhm SOT-583-8 priority power mux when ON/PR1 strapped low"},
+        {"mpn": "LM66200DRLT", "lcsc_part": "C3235556", "note": "Small-reel identical TI 2.5A 41mOhm SOT-583-8 dual ideal diode"}
+      ]
+    },
+    {
+      "role": "ULTRA_LOW_NOISE_3V3_SENSOR_LDO",
+      "designators": ["U2"],
+      "primary_mpn": "LP5907MFX-3.3/NOPB",
+      "lcsc_part": "C80670",
+      "package": "SOT-23-5",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "TPS7A2033PDBVR", "lcsc_part": "C2876037", "note": "Pin-compatible 300mA 7uVrms SOT-23-5 LDO"},
+        {"mpn": "RT9013-33GB", "lcsc_part": "C47773", "note": "Pin-compatible 500mA low-noise SOT-23-5 LDO"}
+      ]
+    },
+    {
+      "role": "USB_HIGH_SPEED_ESD_PROTECTION",
+      "designators": ["D3", "D4"],
+      "primary_mpn": "USBLC6-2SC6",
+      "lcsc_part": "C7519",
+      "package": "SOT-23-6",
+      "qty": 2,
+      "drop_in_alternatives": [
+        {"mpn": "SRV05-4", "lcsc_part": "C85364", "note": "Pin-compatible low-capacitance SOT-23-6 USB ESD array"},
+        {"mpn": "AZC099-04S.R7G", "lcsc_part": "C15999", "note": "Pin-compatible low-capacitance SOT-23-6L USB 2.0 ESD clamp"}
+      ]
+    },
+    {
+      "role": "6S_INPUT_TVS_SURGE_CLAMP",
+      "designators": ["D1"],
+      "primary_mpn": "SMBJ28A",
+      "lcsc_part": "C7466434",
+      "package": "SMD_SMB",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "SMBJ28A", "lcsc_part": "C28132", "note": "Pin-identical 28V unidirectional SMB (DO-214AA) 600W TVS"},
+        {"mpn": "SMBJ26A", "lcsc_part": "C356759", "note": "Pin-compatible 26V standoff SMB TVS (safe up to 6S LiPo 25.2V)"}
+      ]
+    },
+    {
+      "role": "MIPI_CSI_22PIN_FPC",
+      "designators": ["J_CAM"],
+      "primary_mpn": "AFC01-S22FCA-00",
+      "lcsc_part": "C49260526",
+      "package": "FPC_22P_0.5mm_AFC01-S22FCA-00",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "FPC-05F-22PH20", "lcsc_part": "C2856801", "note": "Pin-compatible 22-pin 0.5mm bottom-contact flip/slide lock FPC"},
+        {"mpn": "FH12-22S-0.5SH(55)", "lcsc_part": "C424662", "note": "Pin-compatible Hirose 22-pin 0.5mm bottom-contact FPC receptacle"}
+      ]
+    },
+    {
+      "role": "DRONE_LOCKING_JST_GH_HEADERS",
+      "designators": ["J_IMU", "J_IMU2", "J_FC", "J_RTK", "J_WFB", "J_DBG"],
+      "primary_mpn": "A1257WR-S-8P / SM06B-GHS-TB / SM04B-GHS-TB / SM03B-GHS-TB",
+      "lcsc_part": "C225131 / C133065 / C189895 / C514175",
+      "package": "JST_GH_SMD_RA",
+      "qty": 6,
+      "drop_in_alternatives": [
+        {"mpn": "SM08B-GHS-TB(LF)(SN)", "lcsc_part": "C265111", "note": "Pin-identical JST 1.25mm 8P right-angle SMD locking GH header"},
+        {"mpn": "HC-GH-8A / HC-GH-6A / HC-GH-4A / HC-GH-3A", "lcsc_part": "C2906270", "note": "Pin-identical HCTL 1.25mm right-angle SMD locking GH header family"}
+      ]
+    },
+    {
+      "role": "CAMERA_RIGID_1KHZ_SPI_IMU",
+      "designators": ["U4"],
+      "primary_mpn": "ICM-42688-P",
+      "lcsc_part": "C1850418",
+      "package": "LGA-14_3x2.5mm_P0.5mm_LayoutBorder3x4y",
+      "qty": 1,
+      "drop_in_alternatives": [
+        {"mpn": "ICM-42688-V", "lcsc_part": "C5361547", "note": "Pin-identical TDK 2.5x3.0mm LGA-14 6-axis SPI/FSYNC MEMS IMU"},
+        {"mpn": "ICM-42605", "lcsc_part": "C2685360", "note": "Pin-identical TDK 2.5x3.0mm LGA-14 6-axis SPI/INT2 MEMS IMU"}
+      ]
+    }
+  ],
+  "modular_repair_map": {
+    "aos5_v51_cm5_mezzanine_saddle": "8.4 g flat-printed PETG/PA12-CF baseplate adapting 32.0 mm AOS 5 V5.1 top-plate M3 holes to 48.0 x 33.0 mm CM5 carrier pattern (18-min single-piece reprint)",
+    "aos5_v51_cm5_roof_guard": "6.2 g flat-printed PETG/PA12-CF ventilated roll-cage roof over CM5 heatsink (14-min single-piece reprint)",
+    "aos5_v51_test_coupon": "4.8 g 12-min dry-fit coupon verifying M3 AOS 5 V5.1 32 mm hole pitch, M2.5 CM5 hole pitch, and JST-GH / USB-C clearances before full assembly",
+    "cm5_carrier_pcb": "58.0 x 42.0 x 1.6 mm 4-layer JLCPCB carrier — Orange Pi CM5 unplugs intact if carrier is damaged in extreme crash",
+    "icm42688p_nose_imu_pcb": "18.6 x 19.0 x 1.6 mm 4-layer ENIG breakaway mouse-bite satellite PCB (Different Design = 2 on the same JLCPCB panel) — 4x M2 hard-bolted behind Arducam B0429 with 8P JST-GH + 3.3V/1.98V XVS trigger tap",
+    "aos5_v51_arducam_imu_housing_cnc": "7075-T6 / 6061-T6 CNC billet rigid camera-IMU nose housing (+28 deg fixed pitch index into 20.0 mm AOS 5 V5.1 cage, zero gummies)",
+    "aos5_v51_arducam_imu_housing_3dp": "Support-free flat-bed PA12-CF / PETG-CF 3D-printed rigid camera-IMU nose housing with M2 brass heat-set insert bosses"
+  },
+  "fastener_simplicity": {
+    "structural_frame_mount": "4x M3x12 mm SHCS (threads into AOS 5 V5.1 top-plate middle/rear M3 standoffs through mezzanine saddle)",
+    "som_retention_and_roof": "4x M2.5x26 mm screws + 4x 3.0 mm M2.5 nylon spacers (20.0 mm roof+CM5+spacer+PCB stack + 6.0 mm thread engagement in 9.6 mm saddle posts)",
+    "camera_pcb_front_retention_3dp": "4x M2x3.2 mm OD x 4.0 mm L knurled brass heat-set inserts (pressed into front Ø3.20x4.20 mm corner bores) + 4x M2x6 mm SHCS/BHCS + 4x M2x0.5 mm nylon washers",
+    "camera_pcb_front_retention_cnc": "4x M2x6 mm SHCS/BHCS + 4x M2x0.5 mm nylon washers + Loctite 222 (into Ø1.60 mm M2x0.4 tapped corner bores)",
+    "imu_satellite_rear_retention": "4x M2x5 mm SHCS/BHCS (+ optional 4x M2x0.5 mm nylon washers; 2.9-3.4 mm engagement in 4.20 mm blind bores — Ø1.80 mm self-tap on 3DP, M2x0.4 tapped + Loctite 222 on CNC)",
+    "aos5_v51_front_cage_lock": "4x M2x5 mm BHCS/SHCS + 4x M2 steel flat washers (0.3-0.5 mm, bridges 2.0 mm AOS 5 V5.1 aluminum cage slots; Ø1.80 mm teardrop self-tap on 3DP, M2x0.4 tapped + Loctite 222 on CNC; stock silicone gummies removed)"
+  }
+}

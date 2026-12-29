@@ -1,0 +1,10 @@
+** Drc report for /home/dougl/ar_fpv/hardware/kicad/opi_cm5_minimal_carrier.kicad_pcb **
+** Created on 2026-12-29 11:28:32 **
+
+** Found 0 DRC violations **
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** End of Report **

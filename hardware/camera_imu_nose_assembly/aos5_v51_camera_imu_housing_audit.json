@@ -1,0 +1,19 @@
+{
+  "selected_camera_sku": "Arducam B0429 (UC-846 38x38 mm AR0234CS M12 Color Global Shutter Raw MIPI)",
+  "target_airframe": "AOS 5 V5.1 (20.00 mm 7075-T6 Aluminum Camera Cage, +28.0 deg fixed pitch lock, zero gummies)",
+  "imu_coaxial_xy_offset_mm": [
+    0.0,
+    0.0
+  ],
+  "cam_to_imu_rigid_z_baseline_mm": 28.6,
+  "cnc_7075_volume_cm3": 18.431,
+  "cnc_7075_mass_g": 51.79,
+  "3dp_pa12cf_volume_cm3": 19.158,
+  "3dp_pa12cf_mass_g": 20.12,
+  "cnc_min_hole_wall_ligament_mm": 2.4,
+  "3dp_min_hole_wall_ligament_mm": 2.2,
+  "fisheye_140deg_fov_occlusion_mm3": 0.0,
+  "assembly_solid_count": 15,
+  "max_pairwise_overlap_mm3": 0.0,
+  "overlap_pairs": []
+}
