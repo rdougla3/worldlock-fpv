@@ -12,8 +12,8 @@
 | Upload Step | File in `jlcpcb_submission/` | Purpose |
 | :--- | :--- | :--- |
 | **Step 1 — Gerber & Drill Archive** | `gerbers_jlcpcb.zip` | 4 copper layers (`F.Cu`, `In1.Cu`, `In2.Cu`, `B.Cu`), solder mask, paste, silkscreen, 2-loop `Edge.Cuts` (carrier + `3.0 mm` milled routing slot + `18.6×19.0 mm` IMU satellite), and Excellon PTH + NPTH `.drl` drill files (including `12× Ø0.50 mm` mouse-bite perforations) |
-| **Step 2 — Bill of Materials (PCBA)** | `bom_jlcpcb.csv` | All `68` SMD placements across both sub-boards mapped to verified LCSC `Cxxxxxx` part numbers (`37` unique lines — only `1` added line `C1850418` `ICM-42688-P`; all IMU passives & `8P JST-GH` share existing carrier feeders!) |
-| **Step 3 — Component Placement (CPL)** | `cpl_jlcpcb.csv` | Exact courtyard-centered XY centroids (`mm` from panel lower-left `(71.0, 121.0)`) and Bottom-mirrored rotations for `Top` (`JP1`, `JP2`, `JP3`) and `Bottom` (`65` carrier + IMU components) |
+| **Step 2 — Bill of Materials (PCBA)** | `bom_jlcpcb.csv` | All `73` SMD placements across both sub-boards mapped to verified LCSC `Cxxxxxx` part numbers (`37` unique lines — `J_CAM` & `J_CAM2` share `C49260526`, and all IMU/CAM2 passives share existing feeders!) |
+| **Step 3 — Component Placement (CPL)** | `cpl_jlcpcb.csv` | Exact courtyard-centered XY centroids (`mm` from panel lower-left `(0, 0)`) and JLCPCB 3D Bottom-mirrored rotations for `Top` (`JP1`, `JP2`, `JP3`) and `Bottom` (`70` carrier + IMU components) |
 | **Reference 3D STEP Models** | `opi_cm5_panel_with_imu.step`, `opi_cm5_minimal_carrier.step`, `icm42688p_nose_imu.step` | Combined panel STEP + depaneled multi-solid STEP assemblies for top-plate mezzanine & front camera-IMU housing verification |
 
 ---
@@ -43,16 +43,16 @@
 
 ## 3. Exact JLCPCB PCBA (SMT Assembly) Selections
 
-- **Assembly Side:** **`Both Sides`** (`Top` has `JP1, JP2, JP3`; `Bottom` has `U1, U2, U3, L1, D1, D3, D4, J_CAM, J_USBC, J_IMU (8P), J_FC (6P), J_RTK (6P), J_WFB (4P), J_DBG (3P), SW1`, and passives)
+- **Assembly Side:** **`Both Sides`** (`Top` has `JP1, JP2, JP3`; `Bottom` has `U1, U2, U3, L1, D1, D3, D4, J_CAM, J_CAM2, J_USBC, J_IMU (8P), J_FC (6P), J_RTK (6P), J_WFB (4P), J_DBG (3P), SW1`, and passives)
 - **PCBA Type:** `Economic` or `Standard` (note: double-sided + fine-pitch `0.40 mm` `C56379534` routes through Standard SMT automatically on JLCPCB)
 - **Confirm Parts Placement:** **`Yes` (Mandatory)**
   - In JLCPCB's 3D DFM / Pin-1 Preview screen before checkout, visually confirm:
     1. **`JP1` & `JP2` (`C56379534` `SH-40HC(3.0)-100DS-0.4V(51)`, Top):** Pin `1` dot sits at the **bottom-right** pad (`+9.80, +1.32 mm` from connector center); **`JP3` (`C56379534`, Top):** rotated along the **left edge** matching the U-shaped Orange Pi CM5 outline.
     2. **`U1` (`SCT2450STER`, `C509400`, Bottom):** Pin `1` (`BOOT`) faces toward `C14` (`+Y` south-west); exposed thermal pad `9` has `6×` thermal GND vias and `4×` windowed paste apertures.
     3. **`U3` (`LM66200DRLR`, `C3235556`, Bottom):** `SOT-583-8` Dual Ideal Diode Mux between `J_USBC` and `C5/C6/C18`; Pin `1` (`GND`) at top-right (`+X, -Y` in bottom view).
-    4. **`U2` (`LP5907MFX-3.3`, `C80670`, Bottom):** `5-pin` `SOT-23-5` (`3` pins on `+5V_SYS`/`GND` side, `2` pins on `+3V3_SENS` side).
-    5. **`D1` (`SMBJ28A`, `C7466434`) & `LED1`/`LED2` (`C965805` Yellow-Green / `C2286` Red Basic):** Cathode bar (`Pad 1`) on `D1` faces North (`-Y`, `+VBAT_6S`); cathode bars (`Pad 1`) on `LED1`/`LED2` face East (`+X`, `GND`). Verify in JLCPCB's 3D Component Placements tab that the LED cathode green mark/T-bar faces the white `B.SilkS` cathode stripe (click Rotate 180° in the viewer if JLCPCB's reel model faces West).
-    6. **`J_USBC` (`C165948`), `J_CAM` (`C49260526`, 22P Arducam CSI0), `J_IMU` & `J_IMU2` (`C225131` `A1257WR-S-8P`, 8P GH), `J_FC`/`J_RTK` (`C133065`, 6P GH), `J_WFB` (`C189895`, 4P GH), `J_DBG` (`C514175`, 3P GH):** All connector mating openings face **outward** over unobstructed outer PCB edges!
+    4. **`U2` (`RT9013-33GB`, `C47773`, Bottom):** `5-pin` `500 mA` `3.3 V` LDO in `SOT-23-5` (`3` pins on `+5V_SYS`/`GND` side, `2` pins on `+3V3_SENS` side).
+    5. **`D1` (`SMBJ28A`, `C7466434`) & `LED1`/`LED2` (`C965805` Yellow-Green / `C2286` Red Basic):** Cathode bar (`Pad 1`) on `D1` faces North (`-Y`, `+VBAT_6S`); cathode bars (`Pad 1`) on `LED1`/`LED2` face East (`+X`, `GND`).
+    6. **`J_USBC` (`C165948`), `J_CAM` & `J_CAM2` (`C49260526`, 22P Arducam CSI0 Nose + CSI1 North Aux), `J_IMU` & `J_IMU2` (`C225131` `A1257WR-S-8P`, 8P GH), `J_FC`/`J_RTK` (`C133065`, 6P GH), `J_WFB` (`C189895`, 4P GH), `J_DBG` (`C514175`, 3P GH):** All connector mating openings face **outward** over unobstructed outer PCB edges!
     7. **`U4` (`ICM-42688-P`, `C1850418`, `2.5 × 3.0 mm` `LGA-14` on Nose IMU Satellite `B.Cu`):** Confirm Pin `1` (`SDO`) aligns with the white `B.SilkS` Pin-1 dot at the **North-East** pad (`+X, -Y` in KiCad top-down / Top-Left when viewing `B.Cu` directly).
 - **Depaneling Note:** Before or after bench testing (`J_IMU` can be plugged directly into `J_IMU2` via an 8-pin Dronecode `1-to-1` `JST-GH` harness right on the bench before depaneling!), nip the two `3.0 mm` mouse-bite breakaway tabs cleanly with flush cutters (`U4` sits `6.6 mm` clear of the break line for zero MEMS strain).
 

@@ -1,6 +1,6 @@
 (footprint "SMD_SMB"
   (layer "F.Cu")
-  (tedit 6b33a74c)
+  (tedit 6b33b806)
   (attr smd)
   (pad "1" smd roundrect (at -2.15 0.0 0.0) (size 1.6 2.15) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.2))
   (pad "2" smd roundrect (at 2.15 0.0 0.0) (size 1.6 2.15) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.2))

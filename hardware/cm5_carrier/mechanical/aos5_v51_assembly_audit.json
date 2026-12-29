@@ -9,7 +9,7 @@
   "carrier_under_pcb_clearance_mm": 6.2,
   "heatsink_ram_air_plenum_mm": 5.2,
   "total_height_above_top_plate_mm": 29.6,
-  "solid_count": 67,
+  "solid_count": 72,
   "max_pairwise_overlap_mm3": 0.0,
   "overlap_pairs": [],
   "saddle_min_hole_wall_ligament_mm": 4.3,

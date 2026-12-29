@@ -880,8 +880,10 @@ class CarrierPcbBuilder:
         self.board.graphicItems.append(GrLine(start=Position(round(cx, 4), round(cy - ext_y, 4)), end=Position(round(cx, 4), round(cy + ext_y, 4)), layer=layer, width=sw, tstamp=uid()))
         self.board.graphicItems.append(GrCircle(center=Position(round(cx, 4), round(cy, 4)), end=Position(round(cx + r_c, 4), round(cy, 4)), layer=layer, width=sw, fill="none", tstamp=uid()))
         is_bot = layer == "B.SilkS"
-        eff = Effects(font=Font(height=round(0.46 * dy_d, 3), width=round(0.50 * dy_d, 3), thickness=0.14), justify=Justify(mirror=True) if is_bot else Justify())
-        self.board.graphicItems.append(GrText(text="OBSERVA", position=Position(round(cx, 4), round(cy + 1.78 * dy_d, 4), 0), layer=layer, effects=eff, tstamp=uid()))
+        fh = max(0.82, round(0.46 * dy_d, 3))
+        fw = max(0.82, round(0.50 * dy_d, 3))
+        eff = Effects(font=Font(height=fh, width=fw, thickness=0.15), justify=Justify(mirror=True) if is_bot else Justify())
+        self.board.graphicItems.append(GrText(text="OBSERVA", position=Position(round(cx, 4), round(cy + ext_y + 0.65 * fh + 0.28, 4), 0), layer=layer, effects=eff, tstamp=uid()))
 
     def add_gnd_zones(self) -> None:
         x0, x1 = CX - BOARD_W / 2.0 + 0.50, CX + BOARD_W / 2.0 - 0.50
@@ -1097,6 +1099,8 @@ def build_board() -> None:
         25: "IMU_INT_DRDY_3V3", 35: "CAM_IMU_FSYNC",
         28: "CAM_I2C4_SDA", 30: "CAM_I2C4_SCL", 41: "CAM_MCLK_RAW",
         34: "CAM_RST_N_3V3", 38: "CAM_PWDN_3V3", 40: "USBC_VBUS_DET_3V3",
+        39: "CAM2_PWDN_3V3", 44: "CAM2_RST_N_3V3", 45: "CAM2_MCLK_RAW",
+        80: "CAM2_I2C6_SCL", 82: "CAM2_I2C6_SDA",
         100: "FC_UART3_TX_RAW", 21: "RTK_UART0_RX", 97: "RTK_1PPS_3V3", 95: "STATUS_LED_GPIO",
         55: "DBG_UART2_TX_RAW", 51: "DBG_UART2_RX_RAW",
     }
@@ -1111,6 +1115,9 @@ def build_board() -> None:
         27: "CSI0_CLKN", 29: "CSI0_CLKP",
         33: "CSI0_D2N", 35: "CSI0_D2P",
         39: "CSI0_D3N", 41: "CSI0_D3P",
+        28: "CSI1_D0N", 30: "CSI1_D0P",
+        34: "CSI1_D1N", 36: "CSI1_D1P",
+        40: "CSI1_CLKN", 42: "CSI1_CLKP",
     }
     for g in [7, 8, 13, 14, 19, 20, 25, 26, 31, 32, 37, 38, 44, 50, 55, 56, 61, 62, 67, 68]:
         jp2_map[g] = "GND"
@@ -1138,12 +1145,29 @@ def build_board() -> None:
         },
     )
     b.add_test_pad("TP1", "CAM_RST_3V3", 118.4, 92.2, "CAM_RST_N_3V3")
+    b.add_test_pad("TP2", "CAM2_RST_3V3", 118.4, 90.6, "CAM2_RST_N_3V3")
 
-    # +3V3_SENS LDO (U2 LP5907MFX-3.3) & Camera I2C4 / MCLK Conditioning
+    # -Y North Auxiliary 22P 0.5mm MIPI CSI1 / DPHY0_RX Camera Port (J_CAM2, 0.0 mm PCB growth!)
+    b.add_fpc_22p_05mm(
+        "J_CAM2", 102.70, 82.55, 180.0,
+        {
+            1: "GND", 2: "CSI1_D0N", 3: "CSI1_D0P", 4: "GND",
+            5: "CSI1_D1N", 6: "CSI1_D1P", 7: "GND", 8: "CSI1_CLKN", 9: "CSI1_CLKP",
+            10: "GND", 11: "", 12: "", 13: "GND", 14: "", 15: "",
+            16: "GND", 17: "CAM2_PWDN_3V3", 18: "CAM2_MCLK_24M", 19: "GND",
+            20: "CAM2_I2C6_SCL", 21: "CAM2_I2C6_SDA", 22: "+3V3_SENS",
+        },
+    )
+    b.add_two_pad_chip("0603", "C22", "100nF", 113.25, 80.50, 180.0, "+3V3_SENS", "GND", "C14663")
+    b.add_two_pad_chip("0603", "R28", "2.2k",  113.25, 81.80, 180.0, "+3V3_SENS", "CAM2_I2C6_SCL", "C4190")
+    b.add_two_pad_chip("0603", "R29", "2.2k",  113.25, 83.10, 180.0, "+3V3_SENS", "CAM2_I2C6_SDA", "C4190")
+    b.add_two_pad_chip("0603", "R27", "22R",   113.25, 84.40, 180.0, "CAM2_MCLK_24M", "CAM2_MCLK_RAW", "C23345")
+
+    # +3V3_SENS 500mA Low-Noise LDO (U2 RT9013-33GB C47773 — dual-camera + IMU headroom!) & Camera I2C4 / MCLK Conditioning
     b.add_sot23_5(
-        "U2", "LP5907MFX-3.3", 115.6, 104.0, 180.0,
+        "U2", "RT9013-33GB", 115.6, 104.0, 180.0,
         {1: "+5V_SYS", 2: "GND", 3: "+5V_SYS", 4: "", 5: "+3V3_SENS"},
-        lcsc="C80670",
+        lcsc="C47773",
     )
     b.add_two_pad_chip("0603", "C8",  "1uF",   112.6, 104.0, 90.0, "+5V_SYS", "GND", "C15849")
     b.add_two_pad_chip("0603", "C9",  "10uF",  120.8, 106.8, 180.0, "+3V3_SENS", "GND", "C19702")
@@ -1265,18 +1289,19 @@ def build_board() -> None:
     # Silkscreen Artwork & Safety / Port Disambiguation Legends
     # =========================================================================
     b.add_silk_label("sudo make fly", 100.0, 100.0, layer="F.SilkS", h=1.30)
-    b.add_observa_logo(cx=100.5, cy=82.5, dx_d=3.20, layer="B.SilkS")
+    b.add_observa_logo(cx=119.1, cy=95.4, dx_d=2.20, layer="B.SilkS")
 
     # Mandatory Safety & Port Disambiguation Legends on B.SilkS (pad-free coordinates!)
-    b.add_silk_label("VBAT+ 6S", 83.2, 109.1, layer="B.SilkS", h=0.82)
-    b.add_silk_label("GND-",     81.4, 115.3, layer="B.SilkS", h=0.82)
-    b.add_silk_label("WFB 5V",   75.8, 88.2,  layer="B.SilkS", h=0.82)
-    b.add_silk_label("RTK 5V",   75.8, 111.6, layer="B.SilkS", h=0.82)
-    b.add_silk_label("FC UART3", 90.2, 114.6, layer="B.SilkS", h=0.82)
+    b.add_silk_label("VBAT+ 6S",  83.2, 109.1, layer="B.SilkS", h=0.82)
+    b.add_silk_label("GND-",      81.4, 115.3, layer="B.SilkS", h=0.82)
+    b.add_silk_label("WFB 5V",    75.8, 88.2,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("RTK 5V",    75.8, 111.6, layer="B.SilkS", h=0.82)
+    b.add_silk_label("FC UART3",  90.2, 114.6, layer="B.SilkS", h=0.82)
     b.add_silk_label("DBG",      100.6, 114.6, layer="B.SilkS", h=0.82)
     b.add_silk_label("IMU 8P",   110.4, 114.6, layer="B.SilkS", h=0.82)
-    b.add_silk_label("CAM CSI0", 125.5, 90.4, layer="B.SilkS", h=0.82)
-    b.add_silk_label("MASKROM",  111.4, 85.2, layer="B.SilkS", h=0.80)
+    b.add_silk_label("CAM CSI0", 125.5, 90.4,  layer="B.SilkS", h=0.82)
+    b.add_silk_label("CAM2 CSI1", 98.8, 86.2,  layer="B.SilkS", h=0.80)
+    b.add_silk_label("MASKROM",  117.6, 88.6,  layer="B.SilkS", h=0.80)
 
     tag_lines = [
         ("OBSERVA · AIR NODE",        116.10, 0.86),
@@ -1382,6 +1407,28 @@ def build_board() -> None:
         b.add_via(vp[0], vp[1], p_net, size=0.45, drill=0.30, router=router)
         b.add_seg("B.Cu", vn, sc_n, 0.15, n_net, router=router)
         b.add_polyline("B.Cu", [vp, (vp[0] + 0.45, sc_p[1]), sc_p], 0.15, p_net, router=router)
+
+    # 5A-2. 2-Lane Auxiliary MIPI_DPHY0_RX (CSI1) + CLK: JP2 even pins 28/30, 34/36, 40/42 (F.Cu)
+    #       -> coupled North F.Cu escape -> 1 matched via pair -> coupled B.Cu vertical microstrips -> J_CAM2 (B.Cu)
+    csi1_lanes = [
+        ("CSI1_D0N", "CSI1_D0P", 28, 30, "2", "3", 97.68, 98.42),
+        ("CSI1_D1N", "CSI1_D1P", 34, 36, "5", "6", 99.16, 99.90),
+        ("CSI1_CLKN","CSI1_CLKP",40, 42, "8", "9", 100.64, 101.38),
+    ]
+    for n_net, p_net, jn, jp, cn, cp, vnx, vpx in csi1_lanes:
+        sj_n = b.xun_pad_xy("JP2", jn)
+        sj_p = b.xun_pad_xy("JP2", jp)
+        sc_n = b.pad_xy("J_CAM2", cn)
+        sc_p = b.pad_xy("J_CAM2", cp)
+        vn = (vnx, 80.20)
+        vp = (vpx, 80.20)
+        xm_b = round(0.5 * (sc_n[0] + sc_p[0]), 4)
+        b.add_polyline("F.Cu", [sj_n, (sj_n[0], 80.82), vn], 0.15, n_net, router=router)
+        b.add_polyline("F.Cu", [sj_p, (sj_p[0], 80.82), vp], 0.15, p_net, router=router)
+        b.add_via(vn[0], vn[1], n_net, size=0.45, drill=0.30, router=router)
+        b.add_via(vp[0], vp[1], p_net, size=0.45, drill=0.30, router=router)
+        b.add_polyline("B.Cu", [vn, (round(xm_b - 0.17, 4), 80.75), (round(xm_b - 0.17, 4), 83.75), sc_n], 0.15, n_net, router=router)
+        b.add_polyline("B.Cu", [vp, (round(xm_b + 0.17, 4), 80.75), (round(xm_b + 0.17, 4), 83.75), sc_p], 0.15, p_net, router=router)
 
     # 5B. Coupled USB 2.0 High-Speed WFB_USB: JP3-13(DP)/15(DM) (F.Cu) -> 1 matched via pair -> D4 flow-through -> J_WFB (B.Cu)
     j3_dp = b.xun_pad_xy("JP3", 13)  # (73.356, 92.60) North
@@ -1533,6 +1580,7 @@ def build_board() -> None:
         ("JP2", 3), ("JP2", 5),
         ("JP2", 15), ("JP2", 17), ("JP2", 21), ("JP2", 23), ("JP2", 27), ("JP2", 29),
         ("JP2", 33), ("JP2", 35), ("JP2", 39), ("JP2", 41),
+        ("JP2", 28), ("JP2", 30), ("JP2", 34), ("JP2", 36), ("JP2", 40), ("JP2", 42),
         ("JP3", 13), ("JP3", 15),
     }
     # Fan out 0.40 mm-pitch JP1/JP2/JP3 single-ended signal pins with staggered 2-row offsets
@@ -1541,19 +1589,22 @@ def build_board() -> None:
         21: ( 0.00, 0.92),
         25: (-0.16, 0.92),
         27: (-0.06, 1.58),
-        29: (+0.04, 0.92),
-        31: (+0.22, 1.58),
-        35: (-0.06, 0.92),
-        37: (+0.10, 1.58),
-        41: ( 0.00, 0.92),
+        29: (+0.02, 0.92),
+        31: (+0.10, 1.58),
+        35: (-0.22, 0.92),
+        37: (-0.14, 1.58),
+        39: (-0.04, 0.92),
+        41: (+0.12, 1.58),
+        45: ( 0.00, 0.92),
         51: ( 0.00, 0.92),
         55: ( 0.00, 0.92),
         93: (-0.14, 0.92),
         95: ( 0.00, 1.58),
         97: (+0.14, 0.92),
         28: (-0.14, 0.92), 30: (+0.14, 0.92),
-        38: (-0.12, 1.56), 40: (+0.14, 0.88),
-        84: (-0.14, 0.92), 86: (+0.14, 0.92),
+        38: (-0.12, 1.56), 40: (+0.14, 0.88), 44: ( 0.00, 0.92),
+        78: (-0.20, 0.92), 80: (-0.10, 1.58), 82: ( 0.00, 0.92),
+        84: (+0.10, 1.58), 86: (+0.22, 0.92),
     }
     for jp_ref, mp in [("JP1", jp1_map), ("JP2", jp2_map), ("JP3", jp3_map)]:
         for xpin, nname in sorted(mp.items()):
@@ -1592,6 +1643,47 @@ def build_board() -> None:
             w_c = 0.28 if nname == "+3V3_SENS" else 0.15
             b.add_seg("B.Cu", (px, py), (tx, py), w_c, nname, router=router)
             net_terminals[nname].append(("B.Cu", tx, py))
+
+    # Pre-escape remaining J_CAM2 pins (17, 18, 20, 21, 22 + GND pins) via North Y=80.20 open 4-layer corridor!
+    fp_cam2 = b.footprints["J_CAM2"]
+    b.add_via(103.45, 80.20, "GND", size=0.46, drill=0.30, router=router)
+    for pad in fp_cam2.pads:
+        nname = pad.net.name if pad.net else ""
+        if not nname or pad.number.startswith("MP") or nname.startswith("CSI1_"):
+            continue
+        px, py = pad_global_xy(fp_cam2, pad)
+        if nname == "GND":
+            if pad.number == "13":
+                b.add_seg("B.Cu", (px, py), (px, 80.20), 0.18, "GND", router=router)
+            elif pad.number == "19":
+                b.add_polyline(
+                    "B.Cu",
+                    [(px, py), (px, 81.20), (105.50, 80.20), (105.50, 79.65), (103.45, 79.65), (103.45, 80.20)],
+                    0.16, "GND", router=router,
+                )
+            elif pad.number == "1":
+                mp2_xy = b.pad_xy("J_CAM2", "MP2")
+                b.add_polyline("B.Cu", [(px, py), (96.05, py), mp2_xy], 0.18, "GND", router=router)
+            else:
+                b.add_seg("B.Cu", (px, py), (px, 85.10), 0.18, "GND", router=router)
+        elif pad.number == "17":  # CAM2_PWDN_3V3 -> North VIA at (104.80, 80.20)
+            b.add_polyline("B.Cu", [(px, py), (px, 80.80), (104.80, 80.20)], 0.15, nname, router=router)
+            b.add_via(104.80, 80.20, nname, size=0.45, drill=0.30, router=router)
+            net_terminals[nname].append(("VIA", 104.80, 80.20))
+        elif pad.number == "18":  # CAM2_MCLK_24M -> South Y=85.55 then East B.Cu toward R27 Pad 1 (112.47, 84.40)
+            b.add_polyline("B.Cu", [(px, py), (px, 85.55), (110.40, 85.55)], 0.15, nname, router=router)
+            net_terminals[nname].append(("B.Cu", 110.40, 85.55))
+        elif pad.number == "20":  # CAM2_I2C6_SCL -> North VIA at (106.20, 80.20)
+            b.add_polyline("B.Cu", [(px, py), (px, 80.80), (106.20, 80.20)], 0.15, nname, router=router)
+            b.add_via(106.20, 80.20, nname, size=0.45, drill=0.30, router=router)
+            net_terminals[nname].append(("VIA", 106.20, 80.20))
+        elif pad.number == "21":  # CAM2_I2C6_SDA -> North VIA at (107.40, 80.20)
+            b.add_polyline("B.Cu", [(px, py), (px, 80.40), (107.40, 80.20)], 0.15, nname, router=router)
+            b.add_via(107.40, 80.20, nname, size=0.45, drill=0.30, router=router)
+            net_terminals[nname].append(("VIA", 107.40, 80.20))
+        elif pad.number == "22":  # +3V3_SENS -> North Y=83.00 (between MP1 & Pin 22) then East B.Cu
+            b.add_polyline("B.Cu", [(px, py), (px, 83.00), (110.60, 83.00)], 0.28, nname, router=router)
+            net_terminals[nname].append(("B.Cu", 110.60, 83.00))
 
     # Pre-escape J_USBC outer GND pads A1B12 (West, 82.55) -> SH2 (West, 81.48) and B1A12 (East, 89.05) -> SH1 (East, 90.12)!
     usb_gnd_w = b.pad_xy("J_USBC", "A1B12")
@@ -1670,11 +1762,12 @@ def build_board() -> None:
         "GND", "+5V_SYS", "USBC_VBUS", "USBC_CC1", "USBC_CC2",
         "CSI0_D0N", "CSI0_D0P", "CSI0_D1N", "CSI0_D1P", "CSI0_CLKN", "CSI0_CLKP",
         "CSI0_D2N", "CSI0_D2P", "CSI0_D3N", "CSI0_D3P",
+        "CSI1_D0N", "CSI1_D0P", "CSI1_D1N", "CSI1_D1P", "CSI1_CLKN", "CSI1_CLKP",
         "WFB_USB_DP", "WFB_USB_DM", "USBC_OTG_DP", "USBC_OTG_DM",
         "BUCK_RT", "BUCK_EN", "BUCK_BOOT", "BUCK_COMP", "BUCK_COMP_RC", "BUCK_FB",
     }
     for ref, fp in b.footprints.items():
-        if ref in ("JP1", "JP2", "JP3", "J_CAM", "J_USBC") or ref.startswith("MH"):
+        if ref in ("JP1", "JP2", "JP3", "J_CAM", "J_CAM2", "J_USBC") or ref.startswith("MH"):
             continue
         for pad in fp.pads:
             if "B.Cu" not in pad.layers or (ref, pad.number) in pre_escaped_pads:
@@ -1740,7 +1833,13 @@ def build_board() -> None:
             b.add_via(vx, vy, mnet, size=0.46, drill=0.30)
 
     # Route CAM_MCLK + SPI0 high-speed single-ended clocks/data strictly on F.Cu / B.Cu in planar East-to-West order!
-    hs_single_nets = [n for n in ("CAM_MCLK_RAW", "CAM_MCLK_24M", "SPI0_CS0_3V3", "SPI0_MISO_3V3", "SPI0_MOSI_3V3", "SPI0_CLK_3V3") if n in net_terminals]
+    hs_single_nets = [
+        n for n in (
+            "CAM_MCLK_RAW", "CAM_MCLK_24M", "CAM2_MCLK_RAW", "CAM2_MCLK_24M",
+            "SPI0_CS0_3V3", "SPI0_MISO_3V3", "SPI0_MOSI_3V3", "SPI0_CLK_3V3",
+        )
+        if n in net_terminals
+    ]
     for hsnet in hs_single_nets:
         segs, vias = router.route_tree(
             hsnet, net_terminals[hsnet], width=0.15, via_size=0.46, via_drill=0.30,
@@ -1776,6 +1875,9 @@ def build_board() -> None:
     # =========================================================================
     # 9. Stitch B.Cu & Perimeter GND Planes Tightly to In1.Cu Solid GND Plane
     # =========================================================================
+    # Dedicated GND stitch vias inside isolated B.Cu GND sub-pours (LED1 cathode pocket & J_DBG GND pocket)
+    b.add_via(117.83, 82.46, "GND", size=0.45, drill=0.30, router=router)
+    b.add_via(101.57, 114.19, "GND", size=0.45, drill=0.30, router=router)
     blk_gnd, via_blk_gnd = router._build_blocked_masks("GND", trace_r=0.10, via_r=0.23, via_drill_r=0.15, clearance=0.24)
     for gx, gy in [
         (72.0, 80.2), (74.5, 81.2), (78.8, 81.2), (78.8, 86.2), (80.5, 80.5), (94.0, 80.5), (100.0, 80.5), (106.0, 80.5), (119.5, 81.0), (127.0, 82.0),
@@ -1789,7 +1891,7 @@ def build_board() -> None:
             via_blk_gnd[max(0, ix - 3):min(router.nx, ix + 4), max(0, iy - 3):min(router.ny, iy + 4)] = True
 
     for ref, fp in b.footprints.items():
-        if fp.layer != "B.Cu" or ref in ("J_CAM", "J_USBC", "U1", "U3", "D3"):
+        if fp.layer != "B.Cu" or ref in ("J_CAM", "J_CAM2", "J_USBC", "U1", "U3", "D3"):
             continue
         for pad in fp.pads:
             if not (pad.net and pad.net.name == "GND"):

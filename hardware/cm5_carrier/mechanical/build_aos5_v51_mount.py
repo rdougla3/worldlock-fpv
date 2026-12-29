@@ -411,9 +411,10 @@ def build_all_and_audit() -> Tuple[Compound, Dict[str, object]]:
         Pos(31.0, 0.0, 7.6) * Box(12.0, 18.0, 3.6),
         # -X Tail: J_WFB 4P JST-GH, J_RTK 6P JST-GH & 6S VBAT wire exit corridor
         Pos(-31.0, 0.0, 7.2) * Box(12.0, 23.0, 4.4),
-        # +Y North (KiCad -Y): J_USBC Type-C body + external plug shroud & SW1 MASKROM button finger access
+        # +Y North (KiCad -Y): J_USBC Type-C body + plug shroud, J_CAM2 Aux MIPI CSI1 FPC ribbon corridor, & SW1 MASKROM access
         Pos(-14.2, +17.5, 7.8) * Box(9.1, 7.4, 3.4),
         Pos(-14.2, +24.5, 7.0) * Box(11.5, 8.0, 4.8),
+        Pos(+2.7, +21.5, 7.6) * Box(17.0, 12.0, 3.6),
         Pos(+11.4, +21.5, 7.4) * Box(10.0, 10.0, 4.0),
         # -Y South (KiCad +Y): J_FC 6P (-9.8), J_DBG 3P (+0.6), & J_IMU 8P (+12.2) JST-GH cable exit corridor
         Pos(+1.2, -23.0, 7.2) * Box(36.0, 12.0, 4.4),

@@ -85,7 +85,8 @@ Dry-Fit Checks with `aos5_v51_test_coupon_print.stl`:
                           (3P GH UART2) + `J_IMU` (8P GH SPI0 + FSYNC + DRDY)
             * Tail (-X) : `J_WFB` (4P GH to lower-deck BL-M8812EU2) + `J_RTK`
                           (6P GH to UM980) + `J_VBAT` (6S XT30/FC VBAT pigtail)
-            * North (-Y): `J_USBC` + `SW1` (accessible for bench MASKROM/ADB)
+            * North (-Y): `J_USBC` + `J_CAM2` (spare 22P 0.5mm Arducam 2-lane
+                          MIPI CSI1 / DPHY0_RX + independent I2C6) + `SW1` (MASKROM)
 
 5. STEP 0e — CAMERA-IMU NOSE ASSEMBLY & COMPLETE FASTENER / INSERT SCHEDULE
 --------------------------------------------------------------------------------

@@ -111,6 +111,12 @@ REQUIRED_OPI_CM5_PIN_NETS: Dict[Tuple[str, str], str] = {
     ("JP1", "34"): "CAM_RST_N_3V3",    # GPIO1_A4 (3.3V)
     ("JP1", "38"): "CAM_PWDN_3V3",     # GPIO1_A5 (3.3V)
     ("JP1", "40"): "USBC_VBUS_DET_3V3",# GPIO1_A6 (3.3V USB-C OTG VBUS detect divider)
+    # 3.3V Auxiliary Camera 2 Control: I2C6_M3 (GPIO4 native 3.3V!) + 24MHz CAM2 MCLK + Reset/PWDN
+    ("JP1", "39"): "CAM2_PWDN_3V3",    # GPIO1_B5 (3.3V)
+    ("JP1", "44"): "CAM2_RST_N_3V3",   # GPIO1_A7 (3.3V)
+    ("JP1", "45"): "CAM2_MCLK_RAW",    # GPIO1_B7 / MIPI_CAMERA2_CLK_M0 (3.3V)
+    ("JP1", "80"): "CAM2_I2C6_SCL",    # GPIO4_B1 / I2C6_SCL_M3 (3.3V)
+    ("JP1", "82"): "CAM2_I2C6_SDA",    # GPIO4_B0 / I2C6_SDA_M3 (3.3V)
     # 3.3V UART3_M2 + TIMESYNC to Kakute H743 Flight Controller (GPIO4 native 3.3V bank!)
     ("JP1", "100"): "FC_UART3_TX_RAW", # GPIO4_A5 / UART3_TX_M2 (3.3V)
     ("JP2", "6"):   "FC_UART3_RX_RAW", # GPIO4_A6 / UART3_RX_M2 (3.3V)
@@ -134,6 +140,13 @@ REQUIRED_OPI_CM5_PIN_NETS: Dict[Tuple[str, str], str] = {
     ("JP2", "35"): "CSI0_D2P",
     ("JP2", "39"): "CSI0_D3N",
     ("JP2", "41"): "CSI0_D3P",
+    # 2-Lane Auxiliary MIPI_DPHY0_RX (CSI1) on JP2 for North-Side Spare Camera Port (J_CAM2)
+    ("JP2", "28"): "CSI1_D0N",
+    ("JP2", "30"): "CSI1_D0P",
+    ("JP2", "34"): "CSI1_D1N",
+    ("JP2", "36"): "CSI1_D1P",
+    ("JP2", "40"): "CSI1_CLKN",
+    ("JP2", "42"): "CSI1_CLKP",
     # USB 2.0 OTG0 on JP2 for USB-C Bench MASKROM eMMC Flashing & ADB
     ("JP2", "3"):  "USBC_OTG_DM",
     ("JP2", "5"):  "USBC_OTG_DP",
@@ -209,6 +222,7 @@ VERIFIED_LCSC_CATALOG: Dict[str, Dict[str, Any]] = {
     "C5213600": {"exists": False, "note": "Non-existent LCSC ID (SCT2450STER on LCSC is C509400)"},
     "C509400":  {"exists": True,  "kind": "ic",   "package": "ESOP-8_3.9x4.9mm_P1.27mm_EP", "mount": "smd", "mpn": "SCT2450STER"},
     "C80670":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "mpn": "LP5907MFX-3.3/NOPB"},
+    "C47773":   {"exists": True,  "kind": "ic",   "package": "SOT-23-5", "mount": "smd", "mpn": "RT9013-33GB"},
     "C13585":   {"exists": True,  "kind": "cap",  "package": "1206", "mount": "smd", "value_num": 10e-6,  "voltage_v": 50.0, "mpn": "CL31A106KBHNNNE"},
     "C107097":  {"exists": True,  "kind": "cap",  "package": "0603", "mount": "smd", "value_num": 6.8e-9, "voltage_v": 50.0, "mpn": "CC0603KRX7R9BB682"},
     "C167220":  {"exists": True,  "kind": "ind",  "package": "IND_7066", "mount": "smd", "value_num": 4.7e-6, "mpn": "FXL0630-4R7-M", "body_xy_mm": (7.0, 6.6)},
@@ -860,23 +874,26 @@ def audit_erc_polarity_and_interfaces(board: Board, sch_path: Path) -> Dict[str,
         if "GND" not in mating_nets:
             port_errors.append(f"{port_ref} has ZERO mating signal-pin GND return (MP/SH tabs do not mate to cable!)")
 
-    # J_CAM specific checks: must supply 3.3V camera power AND match standard 22-pin 0.5mm 4-lane MIPI CSI pin 22 = 3.3V
-    if "J_CAM" in fps:
+    # J_CAM & optional J_CAM2 specific checks: must supply 3.3V camera power AND match standard 22-pin 0.5mm MIPI CSI pin 22 = 3.3V
+    cam_refs_to_check = ["J_CAM"] + (["J_CAM2"] if "J_CAM2" in fps else [])
+    for cref in cam_refs_to_check:
         jcam_nets = {
             p.number: (p.net.name if p.net else "")
-            for p in fps["J_CAM"].pads
+            for p in fps[cref].pads
             if p.number and not p.number.startswith("MP")
         }
+        if "GND" not in set(jcam_nets.values()):
+            port_errors.append(f"{cref} has ZERO mating signal-pin GND return")
         pwr_rails_on_cam = set(jcam_nets.values()) & {"+3V3_SENS", "VCC_3V3_S3", "+3V3", "+5V_SYS"}
         if not pwr_rails_on_cam:
-            port_errors.append("J_CAM (22P MIPI CSI FPC) supplies ZERO power rail (+3V3_SENS / 3.3V missing on all 22 pins!)")
+            port_errors.append(f"{cref} (22P MIPI CSI FPC) supplies ZERO power rail (+3V3_SENS / 3.3V missing on all 22 pins!)")
         if jcam_nets.get("22") not in {"+3V3_SENS", "VCC_3V3_S3", "+3V3"}:
             port_errors.append(
-                f"J_CAM Pin 22 is '{jcam_nets.get('22')}' instead of 3.3V (clashes with standard 22P RPi5/CM4/Arducam 4-lane CSI pinout)"
+                f"{cref} Pin 22 is '{jcam_nets.get('22')}' instead of 3.3V (clashes with standard 22P RPi5/CM4/Arducam CSI pinout)"
             )
         if jcam_nets.get("19") == "CAM_IMU_FSYNC" or jcam_nets.get("21") == "CAM_I2C4_SCL":
             port_errors.append(
-                f"J_CAM Pins 19..22 ('{jcam_nets.get('19')}', '{jcam_nets.get('20')}', '{jcam_nets.get('21')}', '{jcam_nets.get('22')}') "
+                f"{cref} Pins 19..22 ('{jcam_nets.get('19')}', '{jcam_nets.get('20')}', '{jcam_nets.get('21')}', '{jcam_nets.get('22')}') "
                 "conflict with standard 22P MIPI CSI GND/3.3V pins"
             )
 
@@ -976,6 +993,12 @@ def audit_signal_integrity_power_layout_and_drc(
         ("USBC_OTG", "USBC_OTG_DP", "USBC_OTG_DM", 0.75, 0.60),
         ("WFB_USB",  "WFB_USB_DP",  "WFB_USB_DM",  0.75, 0.60),
     ]
+    if any(n.name == "CSI1_CLKP" for n in board.nets):
+        diff_specs.extend([
+            ("CSI1_CLK", "CSI1_CLKP", "CSI1_CLKN", 0.25, 0.50),
+            ("CSI1_D0",  "CSI1_D0P",  "CSI1_D0N",  0.25, 0.50),
+            ("CSI1_D1",  "CSI1_D1P",  "CSI1_D1N",  0.25, 0.50),
+        ])
     diff_violations: List[str] = []
     mipi_pair_means: Dict[str, float] = {}
     for label, np_name, nn_name, max_skew_mm, max_avg_sep_mm in diff_specs:
@@ -1136,7 +1159,7 @@ def audit_signal_integrity_power_layout_and_drc(
             "tot_l, void_l = 0.0, 0.0\n"
             "for t in b.GetTracks():\n"
             "    if t.GetClass() == 'PCB_VIA' or b.GetLayerName(t.GetLayer()) != 'In2.Cu': continue\n"
-            "    if not t.GetNetname().startswith(('CSI0_', 'WFB_USB_', 'USBC_OTG_', 'SPI0_', 'CAM_MCLK')): continue\n"
+            "    if not t.GetNetname().startswith(('CSI0_', 'CSI1_', 'WFB_USB_', 'USBC_OTG_', 'SPI0_', 'CAM_MCLK', 'CAM2_MCLK')): continue\n"
             "    L = pcbnew.ToMM(t.GetLength()); tot_l += L\n"
             "    s, e = t.GetStart(), t.GetEnd()\n"
             "    for k in range(5):\n"

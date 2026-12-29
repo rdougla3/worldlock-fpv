@@ -38,17 +38,17 @@
         {"load": "Orange Pi CM5 (RK3588S H.265 MPP encode + 1kHz Pose + Pad PnP) via +5V_SYS", "idle_a": 0.45, "peak_a": 2.10},
         {"load": "BL-M8812EU2 (RTL8812EU 29 dBm 5.8 GHz WFB-ng TX via J_WFB on +5V_BUCK)", "idle_a": 0.25, "peak_a": 1.80},
         {"load": "Unicore UM980 Multi-Band RTK + Active Helical LNA via J_RTK on +5V_BUCK", "idle_a": 0.14, "peak_a": 0.18},
-        {"load": "LP5907-3.3 Sensor LDO (Arducam AR0234CS GS Cam + ICM-42688-P SPI IMU) via +5V_SYS", "idle_a": 0.16, "peak_a": 0.24}
+        {"load": "RT9013-33GB 500mA Sensor LDO (Primary + Aux MIPI Cameras + ICM-42688-P SPI IMU) via +5V_SYS", "idle_a": 0.16, "peak_a": 0.36}
       ],
-      "simultaneous_peak_current_a": 4.32,
-      "headroom_margin_a": 0.68
+      "simultaneous_peak_current_a": 4.44,
+      "headroom_margin_a": 0.56
     },
     "clean_sensor_3v3_rail": {
       "net_name": "+3V3_SENS",
       "nominal_voltage_v": 3.30,
-      "regulator_limit_a": 0.25,
-      "loads_max_a": 0.20,
-      "purpose": "Ultra-low-noise (< 15 uVrms) isolated 3.3V supply feeding J_CAM Pin 22 (Arducam AR0234CS) and J_IMU Pin 1 (housing-bolted ICM-42688-P 1kHz SPI IMU)"
+      "regulator_limit_a": 0.50,
+      "loads_max_a": 0.36,
+      "purpose": "Low-noise isolated 500 mA 3.3V supply feeding J_CAM Pin 22 (Primary Arducam AR0234CS CSI0), J_CAM2 Pin 22 (North Auxiliary MIPI CSI1 / DPHY0_RX), and J_IMU Pin 1 (housing-bolted ICM-42688-P 1kHz SPI IMU)"
     },
     "anti_backfeed_isolation": {
       "mechanism": "U3 LM66200DRLR (TI 2.5A/ch 41mOhm Dual Ideal Diode Power Mux, LCSC C3235556) automatic switchover between +5V_BUCK (+5.19 V) and USB-C VBUS (+5.00 V) into +5V_SYS (+5.19 V unloaded / 5.09 V peak), isolating +5V_BUCK peripherals (WFB-ng + RTK) during USB-C bench flashing",
@@ -103,13 +103,13 @@
     {
       "role": "ULTRA_LOW_NOISE_3V3_SENSOR_LDO",
       "designators": ["U2"],
-      "primary_mpn": "LP5907MFX-3.3/NOPB",
-      "lcsc_part": "C80670",
+      "primary_mpn": "RT9013-33GB",
+      "lcsc_part": "C47773",
       "package": "SOT-23-5",
       "qty": 1,
       "drop_in_alternatives": [
-        {"mpn": "TPS7A2033PDBVR", "lcsc_part": "C2876037", "note": "Pin-compatible 300mA 7uVrms SOT-23-5 LDO"},
-        {"mpn": "RT9013-33GB", "lcsc_part": "C47773", "note": "Pin-compatible 500mA low-noise SOT-23-5 LDO"}
+        {"mpn": "LP5907MFX-3.3/NOPB", "lcsc_part": "C80670", "note": "Pin-compatible 250mA <15uVrms SOT-23-5 LDO (single-camera configuration)"},
+        {"mpn": "TPS7A2033PDBVR", "lcsc_part": "C2876037", "note": "Pin-compatible 300mA 7uVrms SOT-23-5 LDO"}
       ]
     },
     {
@@ -138,11 +138,11 @@
     },
     {
       "role": "MIPI_CSI_22PIN_FPC",
-      "designators": ["J_CAM"],
+      "designators": ["J_CAM", "J_CAM2"],
       "primary_mpn": "AFC01-S22FCA-00",
       "lcsc_part": "C49260526",
       "package": "FPC_22P_0.5mm_AFC01-S22FCA-00",
-      "qty": 1,
+      "qty": 2,
       "drop_in_alternatives": [
         {"mpn": "FPC-05F-22PH20", "lcsc_part": "C2856801", "note": "Pin-compatible 22-pin 0.5mm bottom-contact flip/slide lock FPC"},
         {"mpn": "FH12-22S-0.5SH(55)", "lcsc_part": "C424662", "note": "Pin-compatible Hirose 22-pin 0.5mm bottom-contact FPC receptacle"}
