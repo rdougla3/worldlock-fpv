@@ -671,6 +671,34 @@ AR_FPV_TEST(ModularOverlayEffectsIndependentTogglesAndAmmoGatedLock) {
   AR_EXPECT_TRUE(tris_both.size() == tris_trail_only.size() + tris_diamond_only.size());
   AR_EXPECT_TRUE(tris_none.empty());
 
+  // Verify Airplane Contrail profile on tris_trail_only:
+  // - Default head width (0.045 m) < dissipating tail width (0.24 m), expanding along wake
+  // - Soft transverse plume edges feather to alpha == 0.0 while centerline starts dense (~0.90)
+  //   and dissipates smoothly toward 0.0
+  AR_EXPECT_TRUE(cfg.trail_head_width_m < cfg.trail_tail_width_m);
+  AR_EXPECT_NEAR(cfg.trail_tail_width_m, 0.42f, 1e-4f);
+  // First 6-strip ring in tris_trail_only (far-to-near sorted => farthest/oldest ring vs closest/newest):
+  // Let's compare transverse width & peak alpha near the live head (x ~ 22.0 m) vs older wake (x ~ 17.5 m)
+  float head_span_m = 0.0f, head_max_a = 0.0f, head_edge_min_a = 1.0f;
+  float wake_span_m = 0.0f, wake_max_a = 0.0f;
+  for (const auto& v : tris_trail_only) {
+    const float radial_diam =
+        2.0f * std::hypot(v.pos_enu_m.y(), v.pos_enu_m.z() - 2.0f);
+    if (std::fabs(v.pos_enu_m.x() - 21.95f) < 0.08f) {
+      head_span_m = std::max(head_span_m, radial_diam);
+      head_max_a = std::max(head_max_a, v.rgba.w());
+      head_edge_min_a = std::min(head_edge_min_a, v.rgba.w());
+    }
+    if (std::fabs(v.pos_enu_m.x() - 17.50f) < 0.12f) {
+      wake_span_m = std::max(wake_span_m, radial_diam);
+      wake_max_a = std::max(wake_max_a, v.rgba.w());
+    }
+  }
+  AR_EXPECT_TRUE(head_span_m > 0.03f && head_span_m < 0.11f);  // Tight near drone exhaust
+  AR_EXPECT_TRUE(wake_span_m > head_span_m * 2.0f);            // Wider as contrail expands!
+  AR_EXPECT_TRUE(head_max_a > 0.75f && wake_max_a < head_max_a * 0.45f);  // Dissipates as it widens!
+  AR_EXPECT_NEAR(head_edge_min_a, 0.0f, 1e-5f);                // Outer plume edge feathers to 0 alpha!
+
   // Perception snapshots STILL update boresight angle & range even when all racing visuals are off!
   const auto snaps = mgr.last_resolved_targets();
   AR_EXPECT_TRUE(snaps.size() == 1u);

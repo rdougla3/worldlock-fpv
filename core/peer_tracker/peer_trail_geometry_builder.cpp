@@ -111,25 +111,50 @@ void RibbonTrailOverlayEffect::emit_quads(
   const auto& cfg = *ctx.config;
   const Eigen::Vector3d p_cam_enu = ctx.T_world_ego_cam.translation();
   const double dur_s = std::clamp(cfg.trail_duration_s, 0.15, 5.0);
-  const double knot_hz = std::clamp(cfg.trail_knot_hz, 10.0, 90.0);
-  const int num_segs = std::clamp(static_cast<int>(std::ceil(dur_s * knot_hz)), 6, 180);
-  const double dt_s = dur_s / static_cast<double>(num_segs);
+  const double knot_hz = std::clamp(cfg.trail_knot_hz, 12.0, 120.0);
+  const int num_anchors = std::clamp(static_cast<int>(std::ceil(dur_s * knot_hz)), 8, 200);
+  const double dt_s = dur_s / static_cast<double>(num_anchors);
   const std::uint64_t dt_us =
       static_cast<std::uint64_t>(std::max<long long>(1000LL, std::llround(dt_s * 1e6)));
+  // Subdivide coarse knot intervals via C^1 Catmull-Rom so curved paths always render as a
+  // continuous spline (~90-120 Hz effective ring density) rather than faceted chords.
+  const int subdiv = (knot_hz < 45.0) ? 3 : ((knot_hz < 75.0) ? 2 : 1);
 
-  struct KnotSample {
+  struct AnchorKnot {
     Eigen::Vector3d pos_enu;
-    float life_s01 = 0.0f;
+    float age_norm = 0.0f;  // 0.0 at live drone CoM exhaust, 1.0 at oldest dissipating tail
   };
-  std::vector<KnotSample> knots;
-  knots.reserve(static_cast<std::size_t>(num_segs) + 1u);
+
+  // 7 transverse vertices (6 soft-feathered strips across [-hw, +hw]) per spline cross-section ring
+  static constexpr int kRingVerts = 7;
+  static constexpr float kTransverseS[kRingVerts] = {
+      -1.00f, -0.64f, -0.28f, 0.00f, +0.28f, +0.64f, +1.00f};
+  // Smooth quartic vapor bell profile g(s) = (1 - s^2)^2: dense core at s=0, C^1 zero-alpha feather at s=+-1
+  static constexpr float kTransverseAlphaProfile[kRingVerts] = {
+      0.0000f, 0.3486f, 0.8493f, 1.0000f, 0.8493f, 0.3486f, 0.0000f};
+
+  struct SplineRing {
+    Eigen::Vector3d center_enu;
+    double dist_cam_m = 0.0;
+    float center_alpha = 0.0f;
+    Eigen::Vector3f pts[kRingVerts];
+    Eigen::Vector4f cols[kRingVerts];
+  };
+
+  std::vector<AnchorKnot> anchors;
+  anchors.reserve(static_cast<std::size_t>(num_anchors) + 1u);
+  std::vector<AnchorKnot> fine_knots;
+  fine_knots.reserve(static_cast<std::size_t>(num_anchors * subdiv) + 1u);
+  std::vector<SplineRing> rings;
+  rings.reserve(static_cast<std::size_t>(num_anchors * subdiv) + 1u);
 
   for (const auto& peer : peers) {
     if (peer.pose_buffer == nullptr) continue;
     if (peer.directive != nullptr && !peer.directive->allow_trail) continue;
 
-    knots.clear();
-    for (int k = num_segs; k >= 0; --k) {
+    // 1. Sample time-aligned anchor knots from oldest tail -> live CoM head (t_exp_mid_us)
+    anchors.clear();
+    for (int k = num_anchors; k >= 0; --k) {
       const std::uint64_t age_us = static_cast<std::uint64_t>(k) * dt_us;
       if (age_us > ctx.t_exp_mid_us) continue;
       const std::uint64_t t_q = ctx.t_exp_mid_us - age_us;
@@ -138,70 +163,150 @@ void RibbonTrailOverlayEffect::emit_quads(
 
       const double age_s = static_cast<double>(age_us) * 1e-6;
       const double w_bias = elastic_head_weight(age_s, cfg.head_elastic_blend_s);
-      KnotSample ks{};
-      ks.pos_enu = qr.state.T_world_body.translation() + w_bias * peer.bias_enu_m;
-      ks.life_s01 = static_cast<float>(std::clamp(1.0 - (age_s / dur_s), 0.0, 1.0));
-      knots.push_back(ks);
+      AnchorKnot ak{};
+      ak.pos_enu = qr.state.T_world_body.translation() + w_bias * peer.bias_enu_m;
+      ak.age_norm = static_cast<float>(std::clamp(age_s / dur_s, 0.0, 1.0));
+      if (!anchors.empty() && (ak.pos_enu - anchors.back().pos_enu).squaredNorm() < 1e-8) {
+        continue;
+      }
+      anchors.push_back(ak);
     }
 
-    if (knots.size() < 2u) continue;
+    if (anchors.size() < 2u) continue;
 
-    for (std::size_t i = 0; i + 1u < knots.size(); ++i) {
-      const auto& k0 = knots[i];
-      const auto& k1 = knots[i + 1u];
-      const Eigen::Vector3d seg = k1.pos_enu - k0.pos_enu;
-      const double seg_len = seg.norm();
-      if (seg_len < 1e-4) continue;
-      const Eigen::Vector3d tang = seg / seg_len;
+    // 2. Evaluate continuous C^1 Catmull-Rom spline rings along the trajectory
+    fine_knots.clear();
+    const int na = static_cast<int>(anchors.size());
+    if (subdiv <= 1 || na < 3) {
+      fine_knots = anchors;
+    } else {
+      for (int i = 0; i < na - 1; ++i) {
+        const Eigen::Vector3d& p0 = anchors[static_cast<std::size_t>(std::max(0, i - 1))].pos_enu;
+        const Eigen::Vector3d& p1 = anchors[static_cast<std::size_t>(i)].pos_enu;
+        const Eigen::Vector3d& p2 = anchors[static_cast<std::size_t>(i + 1)].pos_enu;
+        const Eigen::Vector3d& p3 = anchors[static_cast<std::size_t>(std::min(na - 1, i + 2))].pos_enu;
+        const float u1 = anchors[static_cast<std::size_t>(i)].age_norm;
+        const float u2 = anchors[static_cast<std::size_t>(i + 1)].age_norm;
+        for (int s = 0; s < subdiv; ++s) {
+          const double t = static_cast<double>(s) / static_cast<double>(subdiv);
+          const double t2 = t * t;
+          const double t3 = t2 * t;
+          AnchorKnot fk{};
+          fk.pos_enu = 0.5 * ((2.0 * p1) +
+                              (-p0 + p2) * t +
+                              (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+                              (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+          fk.age_norm = static_cast<float>((1.0 - t) * u1 + t * u2);
+          fine_knots.push_back(fk);
+        }
+      }
+      fine_knots.push_back(anchors.back());
+    }
 
-      const Eigen::Vector3d mid = 0.5 * (k0.pos_enu + k1.pos_enu);
-      const Eigen::Vector3d v_ray = mid - p_cam_enu;
+    const std::size_t nk = fine_knots.size();
+    if (nk < 2u) continue;
+
+    // 3. Build shared mitered camera-facing cross-sections with airplane contrail expansion & dissipation:
+    //    - Tight, dense vortex core at the drone exhaust (u = 0: width = trail_head_width_m, alpha = trail_max_alpha)
+    //    - Turbulent wake expansion w(u) = w_head + (w_tail - w_head) * u^0.58 toward max dissipated width
+    //    - Smooth C^1 optical density dissipation alpha(u) = trail_max_alpha * (1 - u)^1.70 -> 0
+    rings.clear();
+    Eigen::Vector3d prev_side = Eigen::Vector3d::Zero();
+    bool has_prev_side = false;
+
+    const Eigen::Vector3f base_rgb = peer.accent_rgb;
+    const Eigen::Vector3f hot_core_rgb =
+        (1.08f * peer.accent_rgb + Eigen::Vector3f(0.06f, 0.025f, 0.06f)).cwiseMin(1.0f);
+
+    for (std::size_t k = 0; k < nk; ++k) {
+      const Eigen::Vector3d& pk = fine_knots[k].pos_enu;
+      const Eigen::Vector3d v_ray = pk - p_cam_enu;
       const double dist_m = v_ray.norm();
-      if (dist_m < 0.18) continue;
+      if (dist_m < 0.15) continue;
 
-      Eigen::Vector3d side1 = tang.cross(v_ray);
-      if (side1.squaredNorm() < 1e-8) {
+      const std::size_t k_prev = (k > 0u) ? (k - 1u) : 0u;
+      const std::size_t k_next = (k + 1u < nk) ? (k + 1u) : (nk - 1u);
+      Eigen::Vector3d tang = fine_knots[k_next].pos_enu - fine_knots[k_prev].pos_enu;
+      const double tnorm = tang.norm();
+      if (tnorm < 1e-6) continue;
+      tang /= tnorm;
+
+      Eigen::Vector3d side = tang.cross(v_ray);
+      const double snorm = side.norm();
+      if (snorm > 1e-5) {
+        side /= snorm;
+        if (has_prev_side && side.dot(prev_side) < 0.0) {
+          side = -side;
+        }
+        // Smooth miter blend with previous transverse axis prevents sharp kinks in high-G turns
+        if (has_prev_side) {
+          Eigen::Vector3d blended = 0.35 * prev_side + 0.65 * side;
+          if (blended.squaredNorm() > 1e-6) {
+            side = blended.normalized();
+          }
+        }
+      } else if (has_prev_side) {
+        side = prev_side;
+      } else {
         const Eigen::Vector3d fallback_up =
             (std::fabs(tang.z()) < 0.9) ? Eigen::Vector3d::UnitZ() : Eigen::Vector3d::UnitY();
-        side1 = tang.cross(fallback_up);
+        side = tang.cross(fallback_up).normalized();
       }
-      side1.normalize();
-      const Eigen::Vector3d side2 = tang.cross(side1).normalized();
+      prev_side = side;
+      has_prev_side = true;
 
-      const float hw0 = 0.5f * (cfg.trail_tail_width_m +
-                                (cfg.trail_head_width_m - cfg.trail_tail_width_m) * std::sqrt(k0.life_s01));
-      const float hw1 = 0.5f * (cfg.trail_tail_width_m +
-                                (cfg.trail_head_width_m - cfg.trail_tail_width_m) * std::sqrt(k1.life_s01));
-      const float a0 = cfg.trail_max_alpha * (k0.life_s01 * k0.life_s01);
-      const float a1 = cfg.trail_max_alpha * (k1.life_s01 * k1.life_s01);
-      if (a0 < 0.005f && a1 < 0.005f) continue;
+      const float u = std::clamp(fine_knots[k].age_norm, 0.0f, 1.0f);
+      const float wake_expand = std::pow(u, 0.52f);
+      const float full_width_m =
+          std::max(0.008f, cfg.trail_head_width_m + (cfg.trail_tail_width_m - cfg.trail_head_width_m) * wake_expand);
+      const float hw = 0.5f * full_width_m;
+      const float density = std::pow(std::max(0.0f, 1.0f - u), 1.70f);
+      const float a_center = cfg.trail_max_alpha * density;
 
-      const Eigen::Vector3f p0 = k0.pos_enu.cast<float>();
-      const Eigen::Vector3f p1 = k1.pos_enu.cast<float>();
-      const Eigen::Vector3f n1 = side1.cast<float>();
-      const Eigen::Vector3f n2 = side2.cast<float>();
+      SplineRing ring{};
+      ring.center_enu = pk;
+      ring.dist_cam_m = dist_m;
+      ring.center_alpha = a_center;
 
-      const Eigen::Vector3f rgb0 = peer.accent_rgb;
-      const Eigen::Vector3f rgb1 =
-          (0.82f * peer.accent_rgb + 0.18f * Eigen::Vector3f::Ones()).cwiseMin(1.0f);
+      const Eigen::Vector3f p_f = pk.cast<float>();
+      const Eigen::Vector3f n_f = side.cast<float>();
+      const float nozzle_heat = std::pow(std::max(0.0f, 1.0f - u), 2.5f);
 
-      out_quads.push_back(DepthSortedPeerQuad::make(
-          dist_m,
-          p0 - hw0 * n1,
-          p0 + hw0 * n1,
-          p1 + hw1 * n1,
-          p1 - hw1 * n1,
-          Eigen::Vector4f(rgb0.x(), rgb0.y(), rgb0.z(), a0),
-          Eigen::Vector4f(rgb1.x(), rgb1.y(), rgb1.z(), a1)));
+      for (int j = 0; j < kRingVerts; ++j) {
+        ring.pts[j] = p_f + (kTransverseS[j] * hw) * n_f;
+        const float w_core = kTransverseAlphaProfile[j] * nozzle_heat;
+        const Eigen::Vector3f rgb = (1.0f - w_core) * base_rgb + w_core * hot_core_rgb;
+        const float a_v = a_center * kTransverseAlphaProfile[j];
+        ring.cols[j] = Eigen::Vector4f(rgb.x(), rgb.y(), rgb.z(), a_v);
+      }
+      rings.push_back(ring);
+    }
 
-      out_quads.push_back(DepthSortedPeerQuad::make(
-          dist_m + 1e-3,
-          p0 - (0.65f * hw0) * n2,
-          p0 + (0.65f * hw0) * n2,
-          p1 + (0.65f * hw1) * n2,
-          p1 - (0.65f * hw1) * n2,
-          Eigen::Vector4f(rgb0.x(), rgb0.y(), rgb0.z(), 0.42f * a0),
-          Eigen::Vector4f(rgb1.x(), rgb1.y(), rgb1.z(), 0.42f * a1)));
+    // 4. Stitch shared vertices between consecutive spline rings (zero gaps, zero double-blend overlaps!)
+    for (std::size_t r = 0; r + 1u < rings.size(); ++r) {
+      const auto& r0 = rings[r];
+      const auto& r1 = rings[r + 1u];
+      if (r0.center_alpha < 0.003f && r1.center_alpha < 0.003f) continue;
+      const double seg_dist = 0.5 * (r0.dist_cam_m + r1.dist_cam_m);
+
+      for (int j = 0; j + 1 < kRingVerts; ++j) {
+        const Eigen::Vector4f& c00 = r0.cols[j];
+        const Eigen::Vector4f& c01 = r0.cols[j + 1];
+        const Eigen::Vector4f& c11 = r1.cols[j + 1];
+        const Eigen::Vector4f& c10 = r1.cols[j];
+        if (c00.w() < 0.002f && c01.w() < 0.002f && c11.w() < 0.002f && c10.w() < 0.002f) {
+          continue;
+        }
+        DepthSortedPeerQuad q{};
+        q.dist_cam_m = seg_dist;
+        q.v[0] = {r0.pts[j], c00};
+        q.v[1] = {r0.pts[j + 1], c01};
+        q.v[2] = {r1.pts[j + 1], c11};
+        q.v[3] = {r0.pts[j], c00};
+        q.v[4] = {r1.pts[j + 1], c11};
+        q.v[5] = {r1.pts[j], c10};
+        out_quads.push_back(q);
+      }
     }
   }
 }

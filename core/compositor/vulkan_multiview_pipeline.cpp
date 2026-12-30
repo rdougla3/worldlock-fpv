@@ -1323,7 +1323,11 @@ bool VulkanMultiviewPipeline::initialize(
       return false;
     }
 
-    // Premultiplied alpha multiview pipeline for far-to-near sorted translucent peer trails/reticles
+    // Premultiplied alpha multiview pipeline for far-to-near sorted translucent peer trails/reticles.
+    // Keep depthTestEnable = VK_TRUE (so .glb trees & foreground gates occlude contrails) while
+    // setting depthWriteEnable = VK_FALSE so feathered translucent plume strips never Z-clip each other.
+    VkPipelineDepthStencilStateCreateInfo pds_trans = pds;
+    pds_trans.depthWriteEnable = VK_FALSE;
     VkPipelineColorBlendAttachmentState cba_trans{};
     cba_trans.blendEnable = VK_TRUE;
     cba_trans.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -1338,6 +1342,7 @@ bool VulkanMultiviewPipeline::initialize(
     pcb_trans.attachmentCount = 1;
     pcb_trans.pAttachments = &cba_trans;
     VkGraphicsPipelineCreateInfo gpci_trans = gpci;
+    gpci_trans.pDepthStencilState = &pds_trans;
     gpci_trans.pColorBlendState = &pcb_trans;
     if (vkCreateGraphicsPipelines(
             impl_->dev, VK_NULL_HANDLE, 1, &gpci_trans, nullptr, &impl_->mv_translucent_ar_pipe) !=

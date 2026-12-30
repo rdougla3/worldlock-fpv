@@ -73,10 +73,10 @@ struct PeerGraphicsConfig {
   bool enabled = false;
   bool trail_enabled = true;
   double trail_duration_s = 1.60;
-  double trail_knot_hz = 30.0;
-  float trail_head_width_m = 0.24f;
-  float trail_tail_width_m = 0.04f;
-  float trail_max_alpha = 0.86f;
+  double trail_knot_hz = 90.0;
+  float trail_head_width_m = 0.055f;  // Tight, dense contrail core at the drone CoM (~3 cm FWHM)
+  float trail_tail_width_m = 0.42f;   // Soft-feathered outer skirt (~0.23 m perceived FWHM max width)
+  float trail_max_alpha = 0.90f;
   double head_elastic_blend_s = 0.22;
 
   bool distant_reticle_enabled = true;
