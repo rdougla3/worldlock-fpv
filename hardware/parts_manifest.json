@@ -184,7 +184,7 @@
   },
   "fastener_simplicity": {
     "structural_frame_mount": "4x M3x12 mm SHCS (threads into AOS 5 V5.1 top-plate middle/rear M3 standoffs through mezzanine saddle)",
-    "som_retention_and_roof": "4x M2.5x26 mm screws + 4x 3.0 mm M2.5 nylon spacers (20.0 mm roof+CM5+spacer+PCB stack + 6.0 mm thread engagement in 9.6 mm saddle posts)",
+    "som_retention_and_roof": "4x M2.5x25 mm screws + 4x 3.0 mm M2.5 nylon spacers (20.0 mm roof+CM5+spacer+PCB stack + 5.0 mm thread engagement in 9.6 mm saddle posts)",
     "camera_pcb_front_retention_3dp": "4x M2x3.2 mm OD x 4.0 mm L knurled brass heat-set inserts (pressed into front Ø3.20x4.20 mm corner bores) + 4x M2x6 mm SHCS/BHCS + 4x M2x0.5 mm nylon washers",
     "camera_pcb_front_retention_cnc": "4x M2x6 mm SHCS/BHCS + 4x M2x0.5 mm nylon washers + Loctite 222 (into Ø1.60 mm M2x0.4 tapped corner bores)",
     "imu_satellite_rear_retention": "4x M2x5 mm SHCS/BHCS (+ optional 4x M2x0.5 mm nylon washers; 2.9-3.4 mm engagement in 4.20 mm blind bores — Ø1.80 mm self-tap on 3DP, M2x0.4 tapped + Loctite 222 on CNC)",
