@@ -27,6 +27,7 @@ if(AR_FPV_ENABLE_VULKAN)
     ar_fpv_compositor
     ar_fpv_camera_models
     ar_fpv_presenter_drm
+    ar_fpv_presenter_window
     ar_fpv_interfaces
   )
   add_test(NAME test_vulkan_multiview_gpu COMMAND test_vulkan_multiview_gpu)

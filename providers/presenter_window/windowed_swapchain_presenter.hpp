@@ -32,6 +32,20 @@ class WindowedSwapchainPresenter final : public IDisplayPresenter {
   [[nodiscard]] bool window_should_close() const noexcept;
   [[nodiscard]] std::string active_present_mode_name() const;
 
+  void set_fps_overlay_enabled(bool enabled) noexcept;
+  [[nodiscard]] bool fps_overlay_enabled() const noexcept;
+  [[nodiscard]] double current_fps() const noexcept;
+
+  // Rasterizes the compact top-left FPS HUD badge into an RGBA8 buffer
+  // (88 * scale x 22 * scale) for swapchain blit and unit testing.
+  static void rasterize_fps_badge_rgba8(
+      double fps,
+      bool has_sample,
+      std::uint32_t scale,
+      std::vector<std::uint8_t>& out_rgba8,
+      std::uint32_t* out_width = nullptr,
+      std::uint32_t* out_height = nullptr);
+
   bool present_composited_frame(
       const GpuImageHandle& composited_rgba,
       const Sophus::SE3d& T_world_cam_exp,

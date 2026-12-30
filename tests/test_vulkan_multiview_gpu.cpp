@@ -9,6 +9,7 @@
 #include "drm_lease_presenter.hpp"
 #include "kannala_brandt.hpp"
 #include "vulkan_multiview_pipeline.hpp"
+#include "windowed_swapchain_presenter.hpp"
 
 namespace {
 
@@ -163,6 +164,51 @@ AR_FPV_TEST(VulkanMultiviewGpuCurvedCoarseTriangleOcclusionAndTiming) {
   const double iou = (union_cnt > 0) ? static_cast<double>(intersection) / union_cnt : 0.0;
   std::printf("  [Occlusion Grader] Coarse-triangle fisheye mask IoU = %.5f (budget > 0.95)\n", iou);
   AR_EXPECT_TRUE(iou > 0.98);
+}
+
+AR_FPV_TEST(WindowedSwapchainFpsHudOverlayRasterizer) {
+  ar_fpv::WindowedSwapchainPresenter presenter;
+  AR_EXPECT_TRUE(presenter.fps_overlay_enabled());
+  presenter.set_fps_overlay_enabled(false);
+  AR_EXPECT_TRUE(!presenter.fps_overlay_enabled());
+  presenter.set_fps_overlay_enabled(true);
+
+  std::vector<std::uint8_t> badge_720p;
+  std::uint32_t w = 0, h = 0;
+  ar_fpv::WindowedSwapchainPresenter::rasterize_fps_badge_rgba8(
+      119.9, true, 1u, badge_720p, &w, &h);
+  AR_EXPECT_TRUE(w == 88u && h == 22u);
+  AR_EXPECT_TRUE(badge_720p.size() == 88u * 22u * 4u);
+
+  // Rounded corner pixel (0, 0) must remain transparent/unpainted (alpha == 0)
+  AR_EXPECT_TRUE(badge_720p[3] == 0u);
+
+  // Count bright foreground text pixels, emerald dot pixels, and dark slate background pixels
+  std::size_t bright_digit_px = 0;
+  std::size_t emerald_dot_px = 0;
+  std::size_t dark_bg_px = 0;
+  for (std::size_t i = 0; i < badge_720p.size(); i += 4u) {
+    if (badge_720p[i + 3] == 0u) continue;
+    const std::uint8_t r = badge_720p[i + 0];
+    const std::uint8_t g = badge_720p[i + 1];
+    const std::uint8_t b = badge_720p[i + 2];
+    if (r >= 230u && g >= 240u && b >= 245u) {
+      ++bright_digit_px;
+    } else if (r == 52u && g == 211u && b == 153u) {
+      ++emerald_dot_px;
+    } else if (r == 14u && g == 19u && b == 27u) {
+      ++dark_bg_px;
+    }
+  }
+  AR_EXPECT_TRUE(bright_digit_px > 90u);
+  AR_EXPECT_TRUE(emerald_dot_px == 12u);  // 4x4 rounded dot (16 - 4 corners)
+  AR_EXPECT_TRUE(dark_bg_px > 1000u);
+
+  // 1080p 2x scale check
+  std::vector<std::uint8_t> badge_1080p;
+  ar_fpv::WindowedSwapchainPresenter::rasterize_fps_badge_rgba8(
+      58.4, true, 2u, badge_1080p, &w, &h);
+  AR_EXPECT_TRUE(w == 176u && h == 44u);
 }
 
 int main() { return ar_fpv::testing::run_all(); }
