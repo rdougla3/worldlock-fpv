@@ -27,5 +27,9 @@ groundstation/app/test-results/
 groundstation/app/playwright-report/
 groundstation/app/src-tauri/target/
 *.tsbuildinfo
+docs/fleet_reorder_links.md
+docs/assembly_fastener_guide.md
+
+
 
 

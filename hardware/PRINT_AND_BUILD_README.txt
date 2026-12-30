@@ -74,17 +74,17 @@ Dry-Fit Checks with `aos5_v51_test_coupon_print.stl`:
             the AOS 5 V5.1 CNC aluminum camera cage) onto the 4 corner posts,
             place the 4x 3.0 mm M2.5 nylon spacers over `MH1..MH4`, and press
             the Orange Pi CM5 evenly onto `JP1`, `JP2`, `JP3`.
-  - Step 3: Stick the 6 mm low-profile aluminum heatsink onto the RK3588S SoC,
+  - Step 3: Stick the 25x25x5 mm finned aluminum heatsink onto the RK3588S SoC,
             flip `roof_guard` over the CM5, and secure all 4 corners with 4x
-            M2.5x26 mm screws (20.0 mm through-stack + 6.0 mm saddle thread
+            M2.5x25 mm screws (20.0 mm through-stack + 5.0-6.4 mm saddle thread
             engagement; snug plastic-thread torque only — never strip!).
   - Step 4: Plug locking harnesses into the 360-degree side perimeter:
             * Nose (+X) : `J_CAM` (22P 0.5mm Arducam AR0234 CSI0 FPC; external
-                          FSIN/GND pad on camera PCB ties to `J_IMU` FSYNC/GND)
-            * South (+Y): `J_FC` (6P GH to Kakute H743, Pin 1 NC) + `J_DBG`
+                          XVS/GND pad on camera PCB ties to `J_IMU` J_FSYNC)
+            * South (+Y): `J_FC` (6P GH to Kakute H7 v1.5, Pin 1 NC) + `J_DBG`
                           (3P GH UART2) + `J_IMU` (8P GH SPI0 + FSYNC + DRDY)
-            * Tail (-X) : `J_WFB` (4P GH to lower-deck BL-M8812EU2) + `J_RTK`
-                          (6P GH to UM980) + `J_VBAT` (6S XT30/FC VBAT pigtail)
+            * Tail (-X) : `J_WFB` (4P GH to lower-deck ALFA Drone36 / BL-M8812EU2) +
+                          `J_RTK` (6P GH to WTRTK-M20) + `J_VBAT` (6S XT30/FC VBAT)
             * North (-Y): `J_USBC` + `J_CAM2` (spare 22P 0.5mm Arducam 2-lane
                           MIPI CSI1 / DPHY0_RX + independent I2C6) + `SW1` (MASKROM)
 
@@ -92,26 +92,27 @@ Dry-Fit Checks with `aos5_v51_test_coupon_print.stl`:
 --------------------------------------------------------------------------------
 A. CM5 Carrier Top-Plate Mezzanine (`cm5_carrier/mechanical/`):
    - 4x M3 x 12 mm SHCS             : Saddle -> AOS 5 V5.1 top-plate M3 standoffs
-   - 4x M2.5 x 26 mm SHCS           : Roof guard -> CM5 -> spacer -> carrier -> Ø2.40 mm self-tap saddle posts
-   - 4x M2.5 Nylon Spacers (3.0 mm) : Between carrier F.Cu and Orange Pi CM5 (matches 3.0 mm DF40 stack height)
+   - 4x M2.5 x 25 mm SHCS           : Roof guard -> CM5 -> spacer -> carrier -> Ø2.40 mm self-tap saddle posts
+   - 4x M2.5 Spacers (3.00 mm)      : Printable (`aos5_v51_m25_3mm_spacer_print.stl`) or nylon; matches 3.0 mm DF40 stack
 
-B. Arducam B0429 + ICM-42688-P Nose Housing (`camera_imu_nose_assembly/` — 12 M2 Screws Total):
+B. Arducam B0429 + ICM-42688-P Nose Housing (`camera_imu_nose_assembly/` — Standardized on M2x4 & M2x6 Only):
    - Front Arducam B0429 PCB (4x holes on 34x34 mm grid):
      * 3DP Version : Press 4x M2 knurled brass heat-set inserts (3.2 mm OD x 4.0 mm L)
                      flush into the Ø3.20 x 4.20 mm front corner pockets, then secure with
-                     4x M2 x 6 mm SHCS/BHCS + 4x M2 x 0.5 mm nylon insulating washers.
+                     4x M2 x 6 mm SHCS/BHCS + 4x M2 x 0.5 mm PETG/nylon insulating washers.
      * CNC Version : Tap M2x0.4 into the 4x Ø1.60 x 4.60 mm blind bores; use 4x M2 x 6 mm SHCS/BHCS +
-                     4x M2 x 0.5 mm nylon washers + purple Loctite 222 (3.90 mm thread engagement).
+                     4x M2 x 0.5 mm insulating washers + purple Loctite 222 (3.90 mm engagement).
    - Rear ICM-42688-P Satellite PCB (4x blind holes, 4.20 mm deep at Z = 0.00 mm):
      * 3DP Version : Direct self-tap into Ø1.80 x 4.20 mm bores (no heat-set insert here so
                      the 2.24 mm outer wall to the 19.88 mm cage cheek never heat-bulges) using
-                     4x M2 x 5 mm SHCS/BHCS (+ optional 0.5 mm nylon washers; do NOT use bare
-                     M2 x 6 mm without a washer or it will bottom out at 4.20 mm!).
-     * CNC Version : Tap M2x0.4 (blind 4.20 mm); use 4x M2 x 5 mm SHCS/BHCS + Loctite 222.
+                     4x M2 x 4 mm SHCS/BHCS BARE (NO washer -> 2.40 mm bite; or M2 x 6 mm + 2x
+                     0.5 mm washers; NEVER bare M2 x 6 mm or it will bottom out at 4.20 mm!).
+     * CNC Version : Tap M2x0.4 (blind 4.20 mm); use 4x M2 x 4 mm SHCS/BHCS + Loctite 222.
    - Side AOS 5 V5.1 20.0 mm Aluminum Camera Cage Lock (4x horizontal blind holes, 2 per side):
      * Remove the AOS 5 V5.1 stock silicone camera gummies completely.
      * 3DP Version : Direct self-tap into Ø1.80 x 4.20 mm horizontal teardrop bores using
-                     4x M2 x 5 mm BHCS/SHCS + 4x M2 steel flat washers (0.3-0.5 mm).
-     * CNC Version : Tap M2x0.4 (blind 3.90 mm); use 4x M2 x 5 mm BHCS/SHCS + 4x M2 steel
-                     flat washers + Loctite 222.
+                     4x M2 x 6 mm BHCS/SHCS + 4x M2 STEEL flat washers (0.5 mm; bridges 2 mm slot
+                     for 3.50 mm bite — do NOT use M2 x 4 mm or plastic washers on the cage slot!).
+     * CNC Version : Tap M2x0.4 (blind 3.90 mm); use 4x M2 x 6 mm + 2x M2 steel washers per screw
+                     (or M2 x 5 mm + 1x steel washer) + Loctite 222.
 ================================================================================

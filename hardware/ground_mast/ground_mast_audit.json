@@ -1,0 +1,122 @@
+{
+  "project": "ar_fpv_unified_ground_station_and_rtk_mast_v1",
+  "cable_reach_checks": {
+    "coax_pigtail_spec_mm": 150.0,
+    "drone36_ufl_to_omni_sma_3d_mm": 85.11,
+    "omni_coax_slack_margin_mm": 64.89,
+    "drone36_ufl_to_patch_sma_3d_mm": 112.56,
+    "patch_coax_slack_margin_mm": 37.44,
+    "all_15cm_ufl_to_sma_pigtails_reach_with_bend_slack": true
+  },
+  "rf_spatial_diversity_5_8ghz": {
+    "wavelength_mm": 51.69,
+    "omni_to_omni_span_mm": 196.0,
+    "omni_to_omni_wavelengths": 3.79,
+    "patch_to_patch_span_mm": 276.0,
+    "patch_to_patch_wavelengths": 5.34,
+    "same_wing_omni_to_patch_xy_mm": 44.28
+  },
+  "desk_and_tripod_head_clearance": {
+    "mast_head_min_z_mm": 0.0,
+    "clears_z0_flat_desk_and_bt160_head_360deg": true,
+    "downward_usb_a_plug_bay_height_mm": 48.0
+  },
+  "printable_parts": {
+    "mast_stationary_base_journal": {
+      "bbox_mm": [
+        88.0,
+        88.0,
+        34.0
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 62.2,
+      "est_petg_mass_g_at_45pct_eff": 43.4,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 1
+    },
+    "mast_journal_retainer_cap": {
+      "bbox_mm": [
+        58.0,
+        58.0,
+        4.0
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 6.64,
+      "est_petg_mass_g_at_45pct_eff": 4.6,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 1
+    },
+    "mast_rotary_crossbar_chassis": {
+      "bbox_mm": [
+        304.0,
+        125.6,
+        27.7
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 230.49,
+      "est_petg_mass_g_at_45pct_eff": 161.0,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 1
+    },
+    "drone36_fan_shroud_lid": {
+      "bbox_mm": [
+        94.0,
+        46.0,
+        23.4
+      ],
+      "z_min_mm": -0.0,
+      "volume_cm3": 26.63,
+      "est_petg_mass_g_at_45pct_eff": 18.6,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 1
+    },
+    "kwi_tphub07_quick_release_cradle": {
+      "bbox_mm": [
+        134.2,
+        62.0,
+        102.0
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 146.23,
+      "est_petg_mass_g_at_45pct_eff": 102.1,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 1
+    },
+    "patch_pan_yoke": {
+      "bbox_mm": [
+        32.0,
+        32.0,
+        31.5
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 5.58,
+      "est_petg_mass_g_at_45pct_eff": 3.9,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 2
+    },
+    "patch_tilt_cradle": {
+      "bbox_mm": [
+        39.6,
+        26.1,
+        39.6
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 8.45,
+      "est_petg_mass_g_at_45pct_eff": 5.9,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 2
+    },
+    "ground_mast_dryfit_coupon": {
+      "bbox_mm": [
+        78.0,
+        44.0,
+        3.2
+      ],
+      "z_min_mm": 0.0,
+      "volume_cm3": 8.88,
+      "est_petg_mass_g_at_45pct_eff": 6.2,
+      "fits_bambu_h2c_325x320x325": true,
+      "qty_required": 1
+    }
+  }
+}

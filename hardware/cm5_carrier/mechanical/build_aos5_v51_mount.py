@@ -7,9 +7,10 @@ Generates:
   1. aos5_v51_cm5_mezzanine_saddle_print.stl & .step  (flat at z=0, 0% overhang, supports OFF)
   2. aos5_v51_cm5_roof_guard_print.stl & .step        (flat at z=0 upside-down print pose, 0% overhang, supports OFF)
   3. aos5_v51_test_coupon_print.stl & .step           (fast ~11-min caliper/dry-fit coupon at z=0)
-  4. aos5_v51_cm5_full_assembly.step                  (multi-body assembly: AOS5 top-plate datum + saddle + 58x42 carrier PCB
+  4. aos5_v51_m25_3mm_spacer_print.stl & .step        (3.00 mm M2.5 DF40 stack-height spacer at z=0, 0% overhang)
+  5. aos5_v51_cm5_full_assembly.step                  (multi-body assembly: AOS5 top-plate datum + saddle + 58x42 carrier PCB
                                                        + 4x 3.0mm spacers + 55x40 Orange Pi CM5 + heatsink + roof guard)
-  5. aos5_v51_assembly_audit.json                     (exact OpenCASCADE B-Rep pairwise overlap, hole-wall ligament >= 2.0 mm,
+  6. aos5_v51_assembly_audit.json                     (exact OpenCASCADE B-Rep pairwise overlap, hole-wall ligament >= 2.0 mm,
                                                        Ø8x55 mm hex-driver clearance, and 9-port plug keepout verification)
 """
 
@@ -78,7 +79,8 @@ SADDLE_BASE_THICK_MM = 3.40
 SADDLE_CARRIER_Z_MM = 9.60      # 6.20 mm under-PCB air gap for 4.05 mm B.Cu inductor/JST-GH + M3 heads!
 POST_OD_MM = 7.40               # R = 3.70 mm -> >= 2.30-2.50 mm wall ligament AND clears J_USBC & Ø8mm M3 driver!
 M25_TAP_DIA_MM = 2.40           # Self-threading M2.5 bore in PETG/PA12-CF saddle posts
-M25_CLEAR_DIA_MM = 2.80         # M2.5 clearance bore in roof guard
+M25_CLEAR_DIA_MM = 2.80         # M2.5 clearance bore in roof guard & printable 3.0 mm spacers
+SPACER_OD_MM = 6.20             # 1.70 mm radial wall (>4 perimeters) with 0.000 mm^3 SMD overlap on carrier F.Cu
 
 # Roof Guard Geometry (Printed flat upside-down at z=0 with 0.00% overhang!)
 ROOF_PLATE_THICK_MM = 2.60
@@ -263,11 +265,18 @@ def build_all_and_audit() -> Tuple[Compound, Dict[str, object]]:
     saddle, saddle_holes = build_mezzanine_saddle()
     roof_print, roof_holes = build_roof_guard_print_pose()
     coupon = build_test_coupon()
+    with BuildPart() as bp_spacer_single:
+        with BuildSketch(Plane.XY):
+            Circle(radius=0.5 * SPACER_OD_MM)
+            Circle(radius=0.5 * M25_CLEAR_DIA_MM, mode=Mode.SUBTRACT)
+        extrude(amount=DF40_STACK_HEIGHT_MM)
+    spacer_single = bp_spacer_single.part
 
     for stem, solid in [
         ("aos5_v51_cm5_mezzanine_saddle", saddle),
         ("aos5_v51_cm5_roof_guard", roof_print),
         ("aos5_v51_test_coupon", coupon),
+        ("aos5_v51_m25_3mm_spacer", spacer_single),
     ]:
         assert len(solid.solids()) == 1 and solid.is_valid, f"{stem} invalid B-Rep!"
         export_stl(solid, str(HERE / f"{stem}_print.stl"))
