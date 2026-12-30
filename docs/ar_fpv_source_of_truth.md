@@ -22,7 +22,7 @@
 | **High-Frequency Gate Stability** | **≤ 0.35 px RMS** (`> 15 Hz` shake) | Second-difference residual jitter across hover, cruise, and `200 Hz` EKF updates. |
 | **Occlusion Mask Accuracy** | **> 0.95 IoU** | Automated silhouette comparison against zero-latency ground truth. |
 | **Local Arena Pose Accuracy** | **≤ 3 cm** (`ENU` `x, y, z`), **≤ 0.25° RMS** (`R, P, Y`) | Relative to Launch Pad `(0, 0, 0)` origin across a `200 m` arena. |
-| **Active 5" Airframe Payload** | **Tier B2: ~75–85 g** (`~9.5 W`, Phase 3 BOM) | `RK3588S`/CM5 + Stereo GS Cam + `ICM-42688-P` SPI IMU + `OpenVINS` + `UM980` Single-RTK (`Tier B1: ~35–45 g` open-sky only). |
+| **Active 5" Airframe Payload** | **Tier B2: ~85 g** (`~8.9–9.5 W`, Phase 3 BOM) | **Orange Pi CM5 (`RK3588S`)** + `Arducam B0429` (`AR0234CS`) GS Fisheye (`~85.7 g` single-cam baseline; `J_CAM2` ready for stereo `OpenVINS`) + `ICM-42688-P` SPI IMU + **`WitMotion WTRTK-M20` (`ByNav M20` `10 Hz` `L1/L2/L5`)** Single-RTK (`Tier B1: ~35–45 g` open-sky only). |
 
 ---
 
@@ -106,6 +106,9 @@
 4. **Euclidean Ray-Distance Linearization & Fullscreen Ray-LUT Composite:**
    - A precomputed 2D **Kannala-Brandt ray-direction LUT texture** maps each physical output pixel `(u, v)` to its 3D unit ray $\hat{\mathbf{d}}_{\text{cam}}$ (`RDF`), selecting the active pyramid layer and rectilinear `(s, t)` UV in `< 0.15 ms`.
    - Per-face planar hardware `D32_SFLOAT` values are linearized to **Euclidean ray distance $r = \|\mathbf{p}_{\text{cam}}\|$** in the composite shader before computing the **2–4 px depth-discontinuity alpha feather** (and before post-MVP `min(r_multiview_ray, r_live_stereo_uv)` depth merging).
+5. **Premultiplied Translucent Multi-Drone Peer Subpass (`mv_translucent_ar_pipe`):**
+   - `multiview_depth_ar.frag` emits premultiplied RGBA (`vec4(rgb * a, a)`) matching `fullscreen_ray_lut.frag`'s un-premultiply edge resolve (`100%` bit-identical at `a = 1.0`).
+   - Far-to-near sorted translucent peer AR geometry (disappearing `1–2 s` 3D world-space ribbon trails + distant target diamond reticles) renders immediately after opaque virtual gates in the same multiview subpass with `ONE, ONE_MINUS_SRC_ALPHA` and `VK_COMPARE_OP_LESS` against the `.glb` `D32_SFLOAT` depth buffer.
 
 ---
 
@@ -115,6 +118,7 @@
 2. **`ISyncedVideoTransport` & `SyncedFramePacket`:** `ArCompositorEngine` consumes `{GpuImageHandle, FramePoseHeader, CameraIntrinsics}` with zero coupling to RF sockets, H.265 codecs, or OS memory handles (`NVDEC` CUDA-Vulkan FD, `Vulkan Video`, `DMA-BUF`, or local onboard CSI).
 3. **`IOcclusionProvider`:** Populates `D32_SFLOAT` occlusion depth (`StaticMeshOcclusionProvider` 4-face multiview rasterizer in v1; `LiveDepthOcclusionProvider` / `HybridOcclusionProvider` in post-MVP).
 4. **`IDisplayPresenter` & `UplinkControlChannel`:** Decouples capture pose `T_world_cam(t_exp_mid)` from viewer pose `T_world_viewer(t_now)` across `WindowedSwapchainPresenter` (`VK_PRESENT_MODE_IMMEDIATE_KHR` for single-monitor SITL), `DrmLeasePresenter` (`VK_EXT_acquire_drm_display` + `DRM_MODE_PAGE_FLIP_ASYNC` for dedicated HDMI goggles), and post-MVP `VrTimewarpPresenter`.
+5. **`IRoiCentroidTracker` & `PeerSwarmOverlayManager` (`include/ar_fpv/peer_drone_tracker.hpp`):** Decouples multi-drone `1PPS`-synchronized `PoseRingBuffer(t_exp_mid_us)` trajectory lookup, `.glb` AABB-BVH pre-CV ray occlusion gating, `3-DoF` ray-tangent `PeerBiasKalmanFilter` ($\chi^2$-gated, `≤ 0.35 px` high-frequency shake), and `C¹` elastic 3D ribbon trail generation from pluggable ROI Center-of-Mass trackers (`NullRoiTracker`, `ChrominanceBeaconTracker` with continuous COB & `1PPS+FSYNC` frame-alternating strobe modes, `EgoMotionContrastTracker`, and zero-SDK Vulkan Compute / C++20 `MicroHeatmapCnnTracker`).
 
 ---
 
@@ -137,7 +141,8 @@ ar_fpv/
 │   ├── pose_buffer/          # Sophus SE(3) cubic spline + twist fallback & ImuPropagatedPoseProvider
 │   ├── camera_models/        # Kannala-Brandt equidistant model, USD ftheta mapper & 2D ray-LUT generator
 │   ├── sei_codec/            # H.265 PREFIX_SEI_NUT packer & au_seq-keyed pre-decoder Annex-B demuxer
-│   └── compositor/           # Vulkan 4-face 2x2 tilted-pyramid multiview + ray-LUT + Policy β engine
+│   ├── compositor/           # Vulkan 4-face 2x2 tilted-pyramid multiview + ray-LUT + Policy β engine
+│   └── peer_tracker/         # Multi-drone 1PPS spline fusion, 4 ROI CV Vulkan/CPU plugins, Bias KF & 3D trails
 ├── providers/
 │   ├── occlusion_static/     # Error-bounded .glb/.ply depth-only 4-face multiview rasterizer
 │   ├── occlusion_depth/      # Post-MVP live stereo sensor-grid Euclidean depth merge interface/stub

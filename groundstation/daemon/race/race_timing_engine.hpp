@@ -16,6 +16,7 @@
 #include <sophus/se3.hpp>
 
 #include "../blackbox/blackbox_recorder.hpp"
+#include "../compositor/compositor_session_pool.hpp"
 #include "../db/groundstation_store.hpp"
 #include "../fleet/fleet_and_pilot_manager.hpp"
 #include "virtual_entity_geometry.hpp"
@@ -82,6 +83,7 @@ class RaceTimingEngine final : public IScenarioController {
   [[nodiscard]] std::string scenario_type() const override { return "race_v1"; }
 
   void set_event_broadcaster(EventBroadcastFn fn);
+  void set_compositor_pool(CompositorSessionPool* pool) noexcept { comp_pool_ = pool; }
 
   // Stages or immediately launches a race event session with matched Drone <-> Pilot assignments.
   // Allows pilot assignments to be modified right before starting!
@@ -120,6 +122,7 @@ class RaceTimingEngine final : public IScenarioController {
 
   GroundstationStore& store_;
   FleetAndPilotManager& fleet_;
+  CompositorSessionPool* comp_pool_ = nullptr;
   BlackboxRecorder blackbox_;
   mutable std::mutex mu_;
   EventBroadcastFn broadcaster_;

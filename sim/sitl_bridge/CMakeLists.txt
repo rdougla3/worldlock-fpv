@@ -27,6 +27,7 @@ if(AR_FPV_ENABLE_VULKAN AND FFMPEG_FOUND AND rclcpp_FOUND AND sensor_msgs_FOUND 
     ar_fpv_pose_buffer
     ar_fpv_sei_codec
     ar_fpv_compositor
+    ar_fpv_peer_tracker
     ar_fpv_occlusion_static
     ar_fpv_capture_stamper
     ar_fpv_transport_sei

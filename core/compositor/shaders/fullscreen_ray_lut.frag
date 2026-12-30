@@ -30,7 +30,10 @@ float linearize_euclidean_depth(float d_ndc, float cos_gamma) {
 }
 
 void main() {
-  vec4 bg_rgba = texture(u_raw_video, in_uv);
+  // Map active display resolution (textureSize(u_ray_lut)) 1:1 into potentially CTU-padded
+  // hardware H.265 DPB surfaces (e.g. 1280x736 for 720p HEVC) without vertical stretching.
+  vec2 active_px = in_uv * vec2(textureSize(u_ray_lut, 0));
+  vec4 bg_rgba = texture(u_raw_video, active_px / vec2(textureSize(u_raw_video, 0)));
   if (params.ar_global_opacity <= 0.001) {
     out_rgba = vec4(bg_rgba.rgb, 1.0);
     return;

@@ -66,7 +66,8 @@ class VulkanMultiviewPipeline {
       std::span<const ColoredVertexEnu> virtual_ar_triangles_enu,
       float ar_global_opacity,
       std::vector<std::uint8_t>& out_composited_rgba8,
-      VulkanRenderMetrics* out_metrics = nullptr);
+      VulkanRenderMetrics* out_metrics = nullptr,
+      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu = {});
 
   // Milestone 2+ Zero-Copy NV12 (VK_FORMAT_G8_B8R8_2PLANE_420_UNORM via VkSamplerYcbcrConversion
   // ITU-R BT.709) render path directly over a decoded Vulkan Video VkImage + timeline semaphore.
@@ -80,7 +81,8 @@ class VulkanMultiviewPipeline {
       std::span<const ColoredVertexEnu> virtual_ar_triangles_enu,
       float ar_global_opacity,
       std::vector<std::uint8_t>* out_composited_rgba8 = nullptr,
-      VulkanRenderMetrics* out_metrics = nullptr);
+      VulkanRenderMetrics* out_metrics = nullptr,
+      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu = {});
 
   [[nodiscard]] std::string device_name() const;
 

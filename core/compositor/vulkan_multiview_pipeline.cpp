@@ -113,6 +113,7 @@ struct VulkanMultiviewPipeline::Impl {
   VkPipelineLayout mv_pipe_layout = VK_NULL_HANDLE;
   VkPipeline mv_occ_pipe = VK_NULL_HANDLE;
   VkPipeline mv_ar_pipe = VK_NULL_HANDLE;
+  VkPipeline mv_translucent_ar_pipe = VK_NULL_HANDLE;
 
   VkRenderPass comp_render_pass = VK_NULL_HANDLE;
   VkFramebuffer comp_fb = VK_NULL_HANDLE;
@@ -322,8 +323,10 @@ struct VulkanMultiviewPipeline::Impl {
       const Sophus::SE3d& T_world_cam,
       std::span<const Eigen::Vector3f> occlusion_triangles_enu,
       std::span<const ColoredVertexEnu> virtual_ar_triangles_enu,
+      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu,
       float ar_global_opacity,
-      std::uint32_t& out_ar_first_vert) {
+      std::uint32_t& out_ar_first_vert,
+      std::uint32_t& out_trans_first_vert) {
     ArCompositorEngine helper(pyr);
     MultiviewUboStd140 mv_data{};
     mv_data.view_proj = helper.compute_multiview_vp_matrices(T_world_cam);
@@ -354,12 +357,20 @@ struct VulkanMultiviewPipeline::Impl {
           {cv.pos_enu_m.x(), cv.pos_enu_m.y(), cv.pos_enu_m.z()},
           {cv.rgba.x(), cv.rgba.y(), cv.rgba.z(), cv.rgba.w()}};
     }
+    out_trans_first_vert = static_cast<std::uint32_t>(v_idx);
+    for (const ColoredVertexEnu& cv : translucent_ar_triangles_enu) {
+      vdst[v_idx++] = {
+          {cv.pos_enu_m.x(), cv.pos_enu_m.y(), cv.pos_enu_m.z()},
+          {cv.rgba.x(), cv.rgba.y(), cv.rgba.z(), cv.rgba.w()}};
+    }
   }
 
   void record_multiview_and_composite_passes(
       std::size_t occ_vert_count,
       std::size_t ar_vert_count,
       std::uint32_t ar_first_vert,
+      std::size_t trans_vert_count,
+      std::uint32_t trans_first_vert,
       VkPipeline active_comp_pipe,
       VkPipelineLayout active_comp_layout,
       VkDescriptorSet active_comp_ds) {
@@ -390,6 +401,10 @@ struct VulkanMultiviewPipeline::Impl {
     if (ar_vert_count > 0) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mv_ar_pipe);
       vkCmdDraw(cmd, static_cast<std::uint32_t>(ar_vert_count), 1, ar_first_vert, 0);
+    }
+    if (trans_vert_count > 0) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mv_translucent_ar_pipe);
+      vkCmdDraw(cmd, static_cast<std::uint32_t>(trans_vert_count), 1, trans_first_vert, 0);
     }
     vkCmdEndRenderPass(cmd);
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
@@ -444,6 +459,7 @@ struct VulkanMultiviewPipeline::Impl {
       if (desc_pool) vkDestroyDescriptorPool(dev, desc_pool, nullptr);
       if (mv_occ_pipe) vkDestroyPipeline(dev, mv_occ_pipe, nullptr);
       if (mv_ar_pipe) vkDestroyPipeline(dev, mv_ar_pipe, nullptr);
+      if (mv_translucent_ar_pipe) vkDestroyPipeline(dev, mv_translucent_ar_pipe, nullptr);
       if (mv_pipe_layout) vkDestroyPipelineLayout(dev, mv_pipe_layout, nullptr);
       if (mv_dsl) vkDestroyDescriptorSetLayout(dev, mv_dsl, nullptr);
       if (mv_fb) vkDestroyFramebuffer(dev, mv_fb, nullptr);
@@ -1307,6 +1323,28 @@ bool VulkanMultiviewPipeline::initialize(
       return false;
     }
 
+    // Premultiplied alpha multiview pipeline for far-to-near sorted translucent peer trails/reticles
+    VkPipelineColorBlendAttachmentState cba_trans{};
+    cba_trans.blendEnable = VK_TRUE;
+    cba_trans.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_trans.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba_trans.colorBlendOp = VK_BLEND_OP_ADD;
+    cba_trans.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_trans.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba_trans.alphaBlendOp = VK_BLEND_OP_ADD;
+    cba_trans.colorWriteMask = cba_ar.colorWriteMask;
+    VkPipelineColorBlendStateCreateInfo pcb_trans{};
+    pcb_trans.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    pcb_trans.attachmentCount = 1;
+    pcb_trans.pAttachments = &cba_trans;
+    VkGraphicsPipelineCreateInfo gpci_trans = gpci;
+    gpci_trans.pColorBlendState = &pcb_trans;
+    if (vkCreateGraphicsPipelines(
+            impl_->dev, VK_NULL_HANDLE, 1, &gpci_trans, nullptr, &impl_->mv_translucent_ar_pipe) !=
+        VK_SUCCESS) {
+      return false;
+    }
+
     VkPipelineShaderStageCreateInfo cp_stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
          VK_SHADER_STAGE_VERTEX_BIT, cp_vs, "main", nullptr},
@@ -1448,21 +1486,31 @@ bool VulkanMultiviewPipeline::render_and_readback_rgba8(
     std::span<const ColoredVertexEnu> virtual_ar_triangles_enu,
     float ar_global_opacity,
     std::vector<std::uint8_t>& out_composited_rgba8,
-    VulkanRenderMetrics* out_metrics) {
+    VulkanRenderMetrics* out_metrics,
+    std::span<const ColoredVertexEnu> translucent_ar_triangles_enu) {
   const std::size_t expected_bg =
       static_cast<std::size_t>(impl_->intr.width) * impl_->intr.height * 4u;
   if (raw_bg_rgba8.size() != expected_bg) {
     return false;
   }
-  const std::size_t total_verts = occlusion_triangles_enu.size() + virtual_ar_triangles_enu.size();
+  const std::size_t total_verts = occlusion_triangles_enu.size() +
+                                  virtual_ar_triangles_enu.size() +
+                                  translucent_ar_triangles_enu.size();
   std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
   if (!impl_->ensure_vbo_capacity(total_verts)) {
     return false;
   }
 
   std::uint32_t ar_first_vert = 0;
+  std::uint32_t trans_first_vert = 0;
   impl_->upload_ubos_and_vertices(
-      T_world_cam, occlusion_triangles_enu, virtual_ar_triangles_enu, ar_global_opacity, ar_first_vert);
+      T_world_cam,
+      occlusion_triangles_enu,
+      virtual_ar_triangles_enu,
+      translucent_ar_triangles_enu,
+      ar_global_opacity,
+      ar_first_vert,
+      trans_first_vert);
   std::memcpy(impl_->staging_bg.mapped, raw_bg_rgba8.data(), expected_bg);
 
   vkResetCommandBuffer(impl_->cmd, 0);
@@ -1501,8 +1549,14 @@ bool VulkanMultiviewPipeline::render_and_readback_rgba8(
       0, 0, nullptr, 0, nullptr, 1, &imb);
 
   impl_->record_multiview_and_composite_passes(
-      occlusion_triangles_enu.size(), virtual_ar_triangles_enu.size(), ar_first_vert,
-      impl_->comp_pipe, impl_->comp_pipe_layout, impl_->comp_ds);
+      occlusion_triangles_enu.size(),
+      virtual_ar_triangles_enu.size(),
+      ar_first_vert,
+      translucent_ar_triangles_enu.size(),
+      trans_first_vert,
+      impl_->comp_pipe,
+      impl_->comp_pipe_layout,
+      impl_->comp_ds);
 
   VkImageMemoryBarrier out_imb{};
   out_imb.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1545,11 +1599,14 @@ bool VulkanMultiviewPipeline::render_zero_copy_nv12(
     std::span<const ColoredVertexEnu> virtual_ar_triangles_enu,
     float ar_global_opacity,
     std::vector<std::uint8_t>* out_composited_rgba8,
-    VulkanRenderMetrics* out_metrics) {
+    VulkanRenderMetrics* out_metrics,
+    std::span<const ColoredVertexEnu> translucent_ar_triangles_enu) {
   if (nv12_image.vk_image == 0) {
     return false;
   }
-  const std::size_t total_verts = occlusion_triangles_enu.size() + virtual_ar_triangles_enu.size();
+  const std::size_t total_verts = occlusion_triangles_enu.size() +
+                                  virtual_ar_triangles_enu.size() +
+                                  translucent_ar_triangles_enu.size();
   std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
   if (!impl_->ensure_vbo_capacity(total_verts)) {
     return false;
@@ -1590,8 +1647,15 @@ bool VulkanMultiviewPipeline::render_zero_copy_nv12(
   vkUpdateDescriptorSets(impl_->dev, 1, &w0, 0, nullptr);
 
   std::uint32_t ar_first_vert = 0;
+  std::uint32_t trans_first_vert = 0;
   impl_->upload_ubos_and_vertices(
-      T_world_cam, occlusion_triangles_enu, virtual_ar_triangles_enu, ar_global_opacity, ar_first_vert);
+      T_world_cam,
+      occlusion_triangles_enu,
+      virtual_ar_triangles_enu,
+      translucent_ar_triangles_enu,
+      ar_global_opacity,
+      ar_first_vert,
+      trans_first_vert);
 
   vkResetCommandBuffer(impl_->cmd, 0);
   VkCommandBufferBeginInfo bi{};
@@ -1616,8 +1680,14 @@ bool VulkanMultiviewPipeline::render_zero_copy_nv12(
       0, 0, nullptr, 0, nullptr, 1, &b_in);
 
   impl_->record_multiview_and_composite_passes(
-      occlusion_triangles_enu.size(), virtual_ar_triangles_enu.size(), ar_first_vert,
-      active_nv12_pipe, active_nv12_layout, active_nv12_ds);
+      occlusion_triangles_enu.size(),
+      virtual_ar_triangles_enu.size(),
+      ar_first_vert,
+      translucent_ar_triangles_enu.size(),
+      trans_first_vert,
+      active_nv12_pipe,
+      active_nv12_layout,
+      active_nv12_ds);
 
   // Restore DPB image layout so hardware H.265 decoder can reference it for subsequent P-frames
   VkImageMemoryBarrier b_restore = b_in;

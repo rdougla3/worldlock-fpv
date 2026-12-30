@@ -32,6 +32,16 @@ if(AR_FPV_ENABLE_VULKAN)
   )
   add_test(NAME test_vulkan_multiview_gpu COMMAND test_vulkan_multiview_gpu)
 
+  add_executable(test_peer_drone_roi_and_trails test_peer_drone_roi_and_trails.cpp)
+  target_link_libraries(test_peer_drone_roi_and_trails PRIVATE
+    ar_fpv_peer_tracker
+    ar_fpv_compositor
+    ar_fpv_pose_buffer
+    ar_fpv_camera_models
+    ar_fpv_interfaces
+  )
+  add_test(NAME test_peer_drone_roi_and_trails COMMAND test_peer_drone_roi_and_trails)
+
   if(FFMPEG_FOUND)
     add_executable(test_milestone2_nvenc_vulkan_loopback test_milestone2_nvenc_vulkan_loopback.cpp)
     target_link_libraries(test_milestone2_nvenc_vulkan_loopback PRIVATE

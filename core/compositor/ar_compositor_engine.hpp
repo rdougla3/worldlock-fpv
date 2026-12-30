@@ -14,6 +14,8 @@
 
 namespace ar_fpv {
 
+class PeerSwarmOverlayManager;
+
 struct VirtualGateEntity {
   Sophus::SE3d T_world_gate_enu{};
   float width_m = 2.5f;
@@ -35,6 +37,12 @@ class ArCompositorEngine {
 
   void set_occlusion_provider(IOcclusionProvider* occ) noexcept { occlusion_provider_ = occ; }
   void set_display_presenter(IDisplayPresenter* pres) noexcept { display_presenter_ = pres; }
+  void set_peer_overlay_manager(PeerSwarmOverlayManager* peer_mgr) noexcept {
+    peer_overlay_manager_ = peer_mgr;
+  }
+  [[nodiscard]] PeerSwarmOverlayManager* peer_overlay_manager() const noexcept {
+    return peer_overlay_manager_;
+  }
   void set_virtual_gates(std::vector<VirtualGateEntity> gates) { gates_ = std::move(gates); }
   void set_scene_entities(std::vector<VirtualSceneEntity> entities) {
     std::lock_guard<std::mutex> lk(entities_mu_);
@@ -73,6 +81,7 @@ class ArCompositorEngine {
   PolicyBetaCoaster coaster_{};
   IOcclusionProvider* occlusion_provider_ = nullptr;
   IDisplayPresenter* display_presenter_ = nullptr;
+  PeerSwarmOverlayManager* peer_overlay_manager_ = nullptr;
   std::vector<VirtualGateEntity> gates_;
   mutable std::mutex entities_mu_;
   std::vector<VirtualSceneEntity> scene_entities_;

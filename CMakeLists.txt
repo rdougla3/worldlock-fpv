@@ -74,6 +74,7 @@ add_subdirectory(core/sei_codec)
 add_subdirectory(core/camera_models)
 add_subdirectory(core/pose_buffer)
 add_subdirectory(core/compositor)
+add_subdirectory(core/peer_tracker)
 
 # Pluggable providers
 add_subdirectory(providers/occlusion_static)

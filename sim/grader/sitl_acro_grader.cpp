@@ -217,6 +217,11 @@ SitlGradeSummary SitlAcroGrader::evaluate_sitl_run(
   double min_iou = 1.0;
   std::vector<double> occluded_frame_ious;
 
+  double peer_raw_sq_px = 0.0;
+  double peer_fused_sq_px = 0.0;
+  std::size_t peer_cnt = 0;
+  std::vector<Eigen::Vector2d> peer_head_rel_offsets_px;
+
   for (const auto& gf : gt_json.at("frames")) {
     const int fidx = gf.at("frame_idx").get<int>();
     const auto ar_it = ar_by_idx.find(fidx);
@@ -433,6 +438,44 @@ SitlGradeSummary SitlAcroGrader::evaluate_sitl_run(
     if (omega_deg_s >= 250.0 && frame_pts > 0u) {
       ++sum.high_rate_acro_frames;
     }
+
+    // 3. Optional Multi-Drone Peer CoM Registration & High-Frequency Trail-Head Stability
+    if (gf.contains("p_enu_peer_b_gt_m") && af.contains("p_enu_peer_b_fused_m")) {
+      const Eigen::Vector3d p_peer_gt(
+          gf["p_enu_peer_b_gt_m"][0].get<double>(),
+          gf["p_enu_peer_b_gt_m"][1].get<double>(),
+          gf["p_enu_peer_b_gt_m"][2].get<double>());
+      const Eigen::Vector3d p_peer_fused(
+          af["p_enu_peer_b_fused_m"][0].get<double>(),
+          af["p_enu_peer_b_fused_m"][1].get<double>(),
+          af["p_enu_peer_b_fused_m"][2].get<double>());
+      Eigen::Vector3d p_peer_raw = p_peer_gt;
+      if (gf.contains("p_enu_peer_b_raw_rtk_m")) {
+        p_peer_raw = Eigen::Vector3d(
+            gf["p_enu_peer_b_raw_rtk_m"][0].get<double>(),
+            gf["p_enu_peer_b_raw_rtk_m"][1].get<double>(),
+            gf["p_enu_peer_b_raw_rtk_m"][2].get<double>());
+      }
+      const Eigen::Vector3d c_gt = T_cam_enu_gt * p_peer_gt;
+      const Eigen::Vector3d c_fused = T_cam_enu_est * p_peer_fused;
+      const Eigen::Vector3d c_raw = T_cam_enu_est * p_peer_raw;
+      if (c_gt.z() > 0.5 && c_fused.z() > 0.5) {
+        const auto uv_p_gt = project_rdf_to_pixel(intr, c_gt);
+        const auto uv_p_fused = project_rdf_to_pixel(intr, c_fused);
+        const auto uv_p_raw = project_rdf_to_pixel(intr, c_raw);
+        if (uv_p_gt.has_value() && uv_p_fused.has_value() && uv_p_raw.has_value() &&
+            uv_p_gt->x() >= 8.0 && uv_p_gt->x() < intr.width - 8.0 &&
+            uv_p_gt->y() >= 8.0 && uv_p_gt->y() < intr.height - 8.0) {
+          const Eigen::Vector2d err_fused = *uv_p_fused - *uv_p_gt;
+          const Eigen::Vector2d err_raw = *uv_p_raw - *uv_p_gt;
+          peer_fused_sq_px += err_fused.squaredNorm();
+          peer_raw_sq_px += err_raw.squaredNorm();
+          peer_head_rel_offsets_px.push_back(err_fused);
+          ++peer_cnt;
+        }
+      }
+    }
+
     ++sum.graded_frames;
     sum.per_frame.push_back(fg);
   }
@@ -474,6 +517,27 @@ SitlGradeSummary SitlAcroGrader::evaluate_sitl_run(
       (sum.overall_pixel_slip_rms_px < 3.0) &&
       (sum.high_rate_acro_slip_rms_px < 3.0) &&
       (sum.mean_tree_occlusion_iou > 0.95);
+
+  if (peer_cnt > 0u) {
+    sum.has_peer_metrics = true;
+    sum.peer_evaluated_frames = peer_cnt;
+    sum.peer_raw_rtk_com_rms_px = std::sqrt(peer_raw_sq_px / static_cast<double>(peer_cnt));
+    sum.peer_fused_com_rms_px = std::sqrt(peer_fused_sq_px / static_cast<double>(peer_cnt));
+    double d2_sq = 0.0;
+    std::size_t d2_n = 0;
+    for (std::size_t i = 1; i + 1u < peer_head_rel_offsets_px.size(); ++i) {
+      const Eigen::Vector2d d2 =
+          (peer_head_rel_offsets_px[i + 1u] - 2.0 * peer_head_rel_offsets_px[i] +
+           peer_head_rel_offsets_px[i - 1u]) /
+          std::sqrt(6.0);
+      d2_sq += d2.squaredNorm();
+      ++d2_n;
+    }
+    sum.peer_trail_head_hf_shake_rms_px =
+        (d2_n > 0u) ? std::sqrt(d2_sq / static_cast<double>(d2_n)) : 0.0;
+    sum.passes_peer_tracking_gates =
+        (sum.peer_fused_com_rms_px < 3.5) && (sum.peer_trail_head_hf_shake_rms_px <= 0.45);
+  }
   return sum;
 }
 

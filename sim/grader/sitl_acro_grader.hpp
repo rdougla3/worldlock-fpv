@@ -31,6 +31,15 @@ struct SitlGradeSummary {
   double min_tree_occlusion_iou = 0.0;
 
   bool passes_milestone3_gates = false;
+
+  // Optional Multi-Drone Peer Trail-Head CoM Registration & Stability Metrics:
+  bool has_peer_metrics = false;
+  std::size_t peer_evaluated_frames = 0;
+  double peer_raw_rtk_com_rms_px = 0.0;
+  double peer_fused_com_rms_px = 0.0;           // Target: < 3.5 px RMS
+  double peer_trail_head_hf_shake_rms_px = 0.0; // Target: <= 0.35 px RMS (> 15 Hz shake)
+  bool passes_peer_tracking_gates = true;
+
   std::vector<SitlFrameGrade> per_frame;
 };
 

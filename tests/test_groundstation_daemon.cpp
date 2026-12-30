@@ -477,6 +477,146 @@ AR_FPV_TEST(LiveLoopbackHttpAndTileCacheRoundtrip) {
   std::filesystem::remove_all(tmp);
 }
 
+AR_FPV_TEST(MultiDronePeerTrailCompositorSessionIsolation) {
+  using namespace ar_fpv;
+  using namespace ar_fpv::gsd;
+
+  CompositorSessionPool pool;
+  PeerGraphicsConfig pcfg{};
+  pcfg.enabled = true;
+  pcfg.trail_duration_s = 1.5;
+  pcfg.tracker_mode = PeerTrackerMode::kNullRtkOnly;
+
+  pool.register_participant_appearance("drone_alpha", "#14f1d9", BeaconColorPreset::electric_cyan(), 0);
+  pool.register_participant_appearance("drone_bravo", "#f226d9", BeaconColorPreset::electric_magenta(), 0);
+  pool.configure_drone_session("drone_alpha", "HDMI-A-1", {}, pcfg);
+  pool.configure_drone_session("drone_bravo", "DP-1", {}, pcfg);
+
+  // Push 1.0 s of forward motion for drone_bravo ONLY; drone_alpha stays near pad
+  for (int k = 0; k <= 30; ++k) {
+    StampedPoseState sb{};
+    sb.t_us = 1000000ULL + static_cast<std::uint64_t>(k) * 33333ULL;
+    sb.T_world_body = Sophus::SE3d(
+        Eigen::Quaterniond::Identity(), Eigen::Vector3d(6.0 + 0.4 * k, 0.5, 2.0));
+    sb.T_world_cam = sb.T_world_body;
+    pool.broadcast_drone_pose_state("drone_bravo", sb);
+  }
+
+  KannalaBrandtIntrinsics intr{};
+  intr.width = 1280;
+  intr.height = 720;
+  intr.fx = 611.15;
+  intr.fy = 611.15;
+  intr.cx = 640.0;
+  intr.cy = 360.0;
+
+  SyncedFramePacket pkt_alpha{};
+  pkt_alpha.has_valid_sei = true;
+  pkt_alpha.intrinsics = intr;
+  pkt_alpha.pose_header.flags = PoseHeaderFlags::kPoseValid | PoseHeaderFlags::kRtkFixed;
+  pkt_alpha.pose_header.t_exp_mid_us = 2000000ULL;
+  pkt_alpha.pose_header.T_world_cam =
+      FramePoseHeader::to_wire_pose(Sophus::SE3d(Eigen::Quaterniond::Identity(), Eigen::Vector3d(0.0, 0.0, 2.0)));
+  pkt_alpha.pose_header.T_world_body = pkt_alpha.pose_header.T_world_cam;
+
+  std::vector<ColoredVertexEnu> gates_a, peer_trails_a;
+  const auto res_a = pool.process_drone_frame("drone_alpha", pkt_alpha, &gates_a, &peer_trails_a);
+  AR_EXPECT_TRUE(res_a.render_world_ar);
+  // drone_alpha MUST see drone_bravo's magenta trail!
+  AR_EXPECT_TRUE(!peer_trails_a.empty());
+  AR_EXPECT_TRUE(peer_trails_a[0].rgba.x() > 0.8f && peer_trails_a[0].rgba.z() > 0.7f);
+
+  // Meanwhile drone_bravo has NO peer telemetry from drone_alpha yet -> MUST NOT draw its own self-trail!
+  std::vector<ColoredVertexEnu> gates_b, peer_trails_b;
+  const auto res_b = pool.process_drone_frame("drone_bravo", pkt_alpha, &gates_b, &peer_trails_b);
+  AR_EXPECT_TRUE(res_b.render_world_ar);
+  AR_EXPECT_TRUE(peer_trails_b.empty());
+
+  const auto diag = pool.snapshot_diagnostics_json();
+  AR_EXPECT_TRUE(diag["sessions"].size() == 2u);
+
+  // Verify live toggle & ammo-gated Battle Mode gameplay directives via GroundstationDaemon HTTP API
+  const auto tmp = make_temp_test_dir("peer_fx_api");
+  DaemonConfig dcfg{};
+  dcfg.data_dir = tmp.string();
+  dcfg.port = 0;
+  GroundstationDaemon daemon(dcfg);
+  AR_EXPECT_TRUE(daemon.initialize(nullptr));
+
+  daemon.compositor_pool().register_participant_appearance(
+      "drone_alpha", "#14f1d9", BeaconColorPreset::electric_cyan(), 0);
+  daemon.compositor_pool().register_participant_appearance(
+      "drone_bravo", "#f226d9", BeaconColorPreset::electric_magenta(), 0);
+  daemon.compositor_pool().configure_drone_session("drone_alpha", "HDMI-A-1", {}, pcfg);
+  daemon.compositor_pool().configure_drone_session("drone_bravo", "DP-1", {}, pcfg);
+  for (int k = 0; k <= 10; ++k) {
+    StampedPoseState sb{};
+    sb.t_us = 1000000ULL + static_cast<std::uint64_t>(k) * 100000ULL;
+    sb.T_world_body = Sophus::SE3d(
+        Eigen::Quaterniond::Identity(), Eigen::Vector3d(18.0 + 0.2 * k, 0.0, 2.0));
+    sb.T_world_cam = sb.T_world_body;
+    daemon.compositor_pool().broadcast_drone_pose_state("drone_bravo", sb);
+  }
+
+  // Live PATCH /api/v1/race/peer_graphics: turn trails OFF, keep distant diamond ON
+  const auto patch_resp = daemon.handle_http_request(
+      "PATCH",
+      "/api/v1/race/peer_graphics",
+      R"({"trail_enabled": false, "distant_reticle_enabled": true})");
+  AR_EXPECT_TRUE(patch_resp.status_code == 200);
+  std::vector<ColoredVertexEnu> ga, pa;
+  daemon.compositor_pool().process_drone_frame("drone_alpha", pkt_alpha, &ga, &pa);
+  AR_EXPECT_TRUE(pa.size() == 24u);  // Only the 4-quad distant diamond reticle!
+
+  // Live PUT /api/v1/race/gameplay_overlay: disable racing diamond, engage ammo-gated lock-on (ammo=1)
+  const auto lock_resp = daemon.handle_http_request(
+      "PUT",
+      "/api/v1/race/gameplay_overlay",
+      R"({
+        "drone_id": "drone_alpha",
+        "ammo_remaining": 1,
+        "ability_trigger_active": true,
+        "peer_directives": {
+          "drone_bravo": {
+            "allow_trail": false,
+            "allow_reticle": false,
+            "targetable": true,
+            "lock_state": "locked",
+            "lock_progress_01": 1.0
+          }
+        }
+      })");
+  AR_EXPECT_TRUE(lock_resp.status_code == 200);
+  pa.clear();
+  daemon.compositor_pool().process_drone_frame("drone_alpha", pkt_alpha, &ga, &pa);
+  AR_EXPECT_TRUE(pa.size() == 72u);  // 4 corner brackets (48) + inner locked pip (24)
+
+  // Deplete ammo to 0 with trigger released -> lock overlay immediately extinguishes!
+  const auto empty_resp = daemon.handle_http_request(
+      "PUT",
+      "/api/v1/race/gameplay_overlay",
+      R"({
+        "drone_id": "drone_alpha",
+        "ammo_remaining": 0,
+        "ability_trigger_active": false,
+        "peer_directives": {
+          "drone_bravo": {
+            "allow_trail": false,
+            "allow_reticle": false,
+            "targetable": true,
+            "lock_state": "locked",
+            "lock_progress_01": 1.0
+          }
+        }
+      })");
+  AR_EXPECT_TRUE(empty_resp.status_code == 200);
+  pa.clear();
+  daemon.compositor_pool().process_drone_frame("drone_alpha", pkt_alpha, &ga, &pa);
+  AR_EXPECT_TRUE(pa.empty());
+
+  std::filesystem::remove_all(tmp);
+}
+
 int main() {
   return ar_fpv::testing::run_all();
 }

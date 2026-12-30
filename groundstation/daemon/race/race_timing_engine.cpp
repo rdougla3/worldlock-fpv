@@ -262,6 +262,34 @@ bool RaceTimingEngine::start_race_session(
     bcast = broadcaster_;
   }
 
+  if (comp_pool_ != nullptr) {
+    comp_pool_->clear_sessions();
+    if (!arena_opt->scanned_glb_path.empty() &&
+        std::filesystem::exists(arena_opt->scanned_glb_path)) {
+      comp_pool_->load_arena_occlusion_glb(arena_opt->scanned_glb_path, nullptr);
+    }
+    const nlohmann::json pg_json =
+        scen_opt->rules_json.contains("peer_graphics")
+            ? scen_opt->rules_json["peer_graphics"]
+            : nlohmann::json::object();
+    const PeerGraphicsConfig peer_cfg =
+        PeerGraphicsConfig::from_json(pg_json, sess.participants.size() >= 2u);
+    int p_idx = 0;
+    for (const auto& p : sess.participants) {
+      const auto pil_opt = store_.get_pilot(p.pilot_id);
+      const std::string hex = pil_opt.has_value() ? pil_opt->accent_color_hex
+                                                  : ((p_idx % 2 == 0) ? "#f226d9" : "#14f1d9");
+      const BeaconColorPreset preset =
+          (p_idx % 2 == 0) ? BeaconColorPreset::electric_magenta()
+                           : BeaconColorPreset::electric_cyan();
+      comp_pool_->register_participant_appearance(p.drone_id, hex, preset, 0);
+      ++p_idx;
+    }
+    for (const auto& p : sess.participants) {
+      comp_pool_->configure_drone_session(p.drone_id, p.drm_connector, animated_entities_, peer_cfg);
+    }
+  }
+
   if (out_session != nullptr) *out_session = sess;
   if (bcast) bcast("race_session_started", snapshot_live_race_state());
   return true;
@@ -304,6 +332,25 @@ void RaceTimingEngine::ingest_drone_pose_sample(
         pose_header.T_world_body.translation_enu_m[0],
         pose_header.T_world_body.translation_enu_m[1],
         pose_header.T_world_body.translation_enu_m[2]);
+
+    if (comp_pool_ != nullptr && has_valid_sei) {
+      StampedPoseState sp{};
+      sp.t_us = (pose_header.t_exp_mid_us > 0) ? pose_header.t_exp_mid_us : host_steady_us;
+      sp.T_world_cam = FramePoseHeader::from_wire_pose(pose_header.T_world_cam);
+      sp.T_world_body = FramePoseHeader::from_wire_pose(pose_header.T_world_body);
+      sp.omega_cam_rdf = Eigen::Vector3d(
+          pose_header.omega_cam_rdf[0], pose_header.omega_cam_rdf[1], pose_header.omega_cam_rdf[2]);
+      if (rs.has_prev_pose && sp.t_us > rs.prev_exp_mid_us) {
+        const double v_dt = static_cast<double>(sp.t_us - rs.prev_exp_mid_us) * 1e-6;
+        if (v_dt > 1e-5) {
+          sp.v_world_enu = (curr_pos - rs.prev_pos_enu_m) / v_dt;
+        }
+      }
+      sp.pos_std_m = pose_header.pos_std_m;
+      sp.att_std_rad = pose_header.att_std_rad;
+      sp.flags = pose_header.flags;
+      comp_pool_->broadcast_drone_pose_state(drone_id, sp);
+    }
 
     if (session_.state != "active") {
       rs.prev_pos_enu_m = curr_pos;
@@ -492,6 +539,10 @@ void RaceTimingEngine::ingest_drone_pose_sample(
             store_.update_participant_progress(rs.record);
           } else {
             rs.next_gate_seq = target_gate.sequence_index + 1;
+          }
+          if (comp_pool_ != nullptr) {
+            comp_pool_->update_drone_target_gate(
+                drone_id, rs.next_gate_seq, rs.last_cleared_gate_seq);
           }
 
           recompute_live_standings_locked(t_cross_steady);

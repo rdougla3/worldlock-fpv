@@ -46,6 +46,21 @@ int main(int argc, char** argv) {
       res.min_tree_occlusion_iou,
       res.passes_milestone3_gates ? "PASS" : "FAIL");
 
+  if (res.has_peer_metrics) {
+    std::printf(
+        "  --- Multi-Drone Peer Trail-Head CoM Registration & Stability ---\n"
+        "  Evaluated In-FOV Peer Frames      : %zu\n"
+        "  Counterfactual Unfused Peer Slip  : %6.3f px RMS\n"
+        "  Fused Peer Trail-Head CoM Slip    : %6.3f px RMS                  (budget < 3.500 px)\n"
+        "  Peer Trail-Head >15 Hz Shake      : %6.3f px RMS                  (budget <= 0.450 px)\n"
+        "  Multi-Drone Peer Tracking Gate    : %s\n",
+        res.peer_evaluated_frames,
+        res.peer_raw_rtk_com_rms_px,
+        res.peer_fused_com_rms_px,
+        res.peer_trail_head_hf_shake_rms_px,
+        res.passes_peer_tracking_gates ? "PASS" : "FAIL");
+  }
+
   if (verbose) {
     for (const auto& fg : res.per_frame) {
       if (fg.occluded_by_trees_pixels >= 250u && fg.visible_gt_pixels >= 250u) {
@@ -57,5 +72,5 @@ int main(int argc, char** argv) {
     }
   }
 
-  return res.passes_milestone3_gates ? 0 : 1;
+  return (res.passes_milestone3_gates && res.passes_peer_tracking_gates) ? 0 : 1;
 }

@@ -28,6 +28,7 @@ target_link_libraries(ar_fpv_gsd_lib PUBLIC
   ar_fpv_sei_codec
   ar_fpv_camera_models
   ar_fpv_compositor
+  ar_fpv_peer_tracker
   ar_fpv_occlusion_static
   ar_fpv_presenter_drm
   ar_fpv_elrs_controller

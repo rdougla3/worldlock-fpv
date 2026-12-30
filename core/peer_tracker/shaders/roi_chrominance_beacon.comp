@@ -1,0 +1,236 @@
+#version 450
+
+// Single-workgroup (256 threads) Narrowband Chrominance Beacon + Optional 1PPS+FSYNC Strobe
+// ROI Centroid Compute Shader. Operates directly on zero-copy NV12 (via VkSamplerYcbcrConversion)
+// or RGBA8 VkImages in < 0.03 ms.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_curr_video;
+layout(set = 0, binding = 1) uniform sampler2D u_prev_video;
+layout(std430, set = 0, binding = 2) readonly buffer CnnWeightsBuf { float w[]; } cnn_weights;
+layout(std430, set = 0, binding = 3) coherent buffer ScratchBuf { float data[]; } scratch;
+layout(std430, set = 0, binding = 4) writeonly buffer ResultBuf { float out_vals[16]; } result_buf;
+
+layout(std140, set = 0, binding = 5) uniform RoiComputeParams {
+  mat4 R_prev_from_curr;
+  vec4 intr_f_c;           // fx, fy, cx, cy
+  vec4 intr_k;             // k0, k1, k2, k3
+  ivec4 roi_rect;          // x0, y0, width, height
+  ivec4 img_flags;         // img_w, img_h, use_strobe, cluster_r
+  vec4 beacon_dir_thresh;  // cb_dir, cr_dir, min_chroma_proj, max_ortho_chroma
+  vec4 beacon_luma_glint;  // min_luma, glint_luma_ceil, glint_min_chroma, strobe_sign
+  vec4 gates;              // expected_quad_radius_px, min_psr, min_conf, ring_r
+} params;
+
+shared float s_max_val[256];
+shared int s_max_idx[256];
+shared float s_w_sum[256];
+shared float s_u_acc[256];
+shared float s_v_acc[256];
+shared float s_side_max[256];
+shared int s_act_cnt[256];
+
+vec3 rgb_to_ycbcr(vec3 rgb) {
+  float y = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+  float cb = 0.5389 * (rgb.b - y);
+  float cr = 0.6350 * (rgb.r - y);
+  return vec3(y, cb, cr);
+}
+
+float score_chrominance(vec3 ycbcr) {
+  float chroma_norm = length(ycbcr.yz);
+  if (ycbcr.x >= params.beacon_luma_glint.y && chroma_norm < params.beacon_luma_glint.z) {
+    return 0.0;
+  }
+  if (ycbcr.x < params.beacon_luma_glint.x) {
+    return 0.0;
+  }
+  float proj = ycbcr.y * params.beacon_dir_thresh.x + ycbcr.z * params.beacon_dir_thresh.y;
+  float ortho = abs(-ycbcr.y * params.beacon_dir_thresh.y + ycbcr.z * params.beacon_dir_thresh.x);
+  if (proj < params.beacon_dir_thresh.z || ortho > params.beacon_dir_thresh.w) {
+    return 0.0;
+  }
+  return (proj - params.beacon_dir_thresh.z) * (0.35 + 0.65 * ycbcr.x);
+}
+
+float eval_kb4(float t) {
+  float t2 = t * t;
+  float t4 = t2 * t2;
+  float t6 = t4 * t2;
+  float t8 = t4 * t4;
+  return t * (1.0 + params.intr_k.x * t2 + params.intr_k.y * t4 +
+              params.intr_k.z * t6 + params.intr_k.w * t8);
+}
+
+float eval_dkb4(float t) {
+  float t2 = t * t;
+  float t4 = t2 * t2;
+  float t6 = t4 * t2;
+  float t8 = t4 * t4;
+  return 1.0 + 3.0 * params.intr_k.x * t2 + 5.0 * params.intr_k.y * t4 +
+         7.0 * params.intr_k.z * t6 + 9.0 * params.intr_k.w * t8;
+}
+
+vec3 unproject_kb4(float u_px, float v_px) {
+  float mx = (u_px - params.intr_f_c.z) / params.intr_f_c.x;
+  float my = (v_px - params.intr_f_c.w) / params.intr_f_c.y;
+  float td = length(vec2(mx, my));
+  if (td < 1e-7) return vec3(0.0, 0.0, 1.0);
+  float theta = min(td, 1.568);
+  for (int it = 0; it < 6; ++it) {
+    float f = eval_kb4(theta) - td;
+    float df = eval_dkb4(theta);
+    if (abs(df) < 1e-6) break;
+    theta = clamp(theta - f / df, 0.0, 1.569);
+  }
+  return normalize(vec3(sin(theta) * (mx / td), sin(theta) * (my / td), cos(theta)));
+}
+
+bool project_kb4(vec3 p_rdf, out vec2 uv_px) {
+  if (p_rdf.z <= 0.0) return false;
+  float r_xy = length(p_rdf.xy);
+  if (r_xy < 1e-7) {
+    uv_px = params.intr_f_c.zw;
+    return true;
+  }
+  float theta = atan(r_xy, p_rdf.z);
+  float td = eval_kb4(theta);
+  float sc = td / r_xy;
+  uv_px = vec2(params.intr_f_c.x * (p_rdf.x * sc) + params.intr_f_c.z,
+               params.intr_f_c.y * (p_rdf.y * sc) + params.intr_f_c.w);
+  return true;
+}
+
+void main() {
+  uint tid = gl_LocalInvocationIndex;
+  int rw = params.roi_rect.z;
+  int rh = params.roi_rect.w;
+  int total_px = rw * rh;
+  vec2 inv_curr_img = 1.0 / vec2(textureSize(u_curr_video, 0));
+  vec2 inv_prev_img = 1.0 / vec2(textureSize(u_prev_video, 0));
+
+  float local_max = 0.0;
+  int local_idx = 0;
+
+  for (int idx = int(tid); idx < total_px; idx += 256) {
+    int dy = idx / rw;
+    int dx = idx - dy * rw;
+    float u = float(params.roi_rect.x + dx) + 0.5;
+    float v = float(params.roi_rect.y + dy) + 0.5;
+    vec3 curr_ycc = rgb_to_ycbcr(texture(u_curr_video, vec2(u, v) * inv_curr_img).rgb);
+
+    float s = 0.0;
+    if (params.img_flags.z == 0) {
+      s = score_chrominance(curr_ycc);
+    } else {
+      vec3 d_curr = unproject_kb4(u, v);
+      vec3 d_prev = (params.R_prev_from_curr * vec4(d_curr, 0.0)).xyz;
+      vec2 puv;
+      if (project_kb4(d_prev, puv) &&
+          puv.x >= 0.5 && puv.x < float(params.img_flags.x) - 0.5 &&
+          puv.y >= 0.5 && puv.y < float(params.img_flags.y) - 0.5) {
+        vec3 prev_ycc = rgb_to_ycbcr(texture(u_prev_video, puv * inv_prev_img).rgb);
+        float pulse = params.beacon_luma_glint.w * (curr_ycc.x - prev_ycc.x);
+        if (pulse > 0.16) {
+          float c_on = (params.beacon_luma_glint.w > 0.0)
+                           ? score_chrominance(curr_ycc)
+                           : score_chrominance(prev_ycc);
+          s = (pulse - 0.16) * (1.0 + 2.5 * c_on);
+        }
+      }
+    }
+    scratch.data[idx] = s;
+    if (s > local_max) {
+      local_max = s;
+      local_idx = idx;
+    }
+  }
+
+  s_max_val[tid] = local_max;
+  s_max_idx[tid] = local_idx;
+  memoryBarrierBuffer();
+  barrier();
+
+  for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+    if (tid < stride) {
+      if (s_max_val[tid + stride] > s_max_val[tid]) {
+        s_max_val[tid] = s_max_val[tid + stride];
+        s_max_idx[tid] = s_max_idx[tid + stride];
+      }
+    }
+    barrier();
+  }
+
+  float peak_val = s_max_val[0];
+  if (peak_val <= 0.015) {
+    if (tid == 0u) {
+      for (int i = 0; i < 6; ++i) result_buf.out_vals[i] = 0.0;
+    }
+    return;
+  }
+
+  int peak_idx = s_max_idx[0];
+  int peak_y = peak_idx / rw;
+  int peak_x = peak_idx - peak_y * rw;
+  int cluster_r = params.img_flags.w;
+  float active_thresh = 0.12 * peak_val;
+  float cap_val = 0.55 * peak_val;
+
+  float loc_w = 0.0;
+  float loc_u = 0.0;
+  float loc_v = 0.0;
+  float loc_side = 0.008;
+  int loc_cnt = 0;
+
+  for (int idx = int(tid); idx < total_px; idx += 256) {
+    float val = scratch.data[idx];
+    if (val <= 0.0) continue;
+    int dy = idx / rw;
+    int dx = idx - dy * rw;
+    int dist = max(abs(dx - peak_x), abs(dy - peak_y));
+    if (dist <= cluster_r) {
+      if (val >= active_thresh) {
+        float w = min(val, cap_val);
+        loc_cnt += 1;
+        loc_w += w;
+        loc_u += w * (float(params.roi_rect.x + dx) + 0.5);
+        loc_v += w * (float(params.roi_rect.y + dy) + 0.5);
+      }
+    } else if (val > loc_side) {
+      loc_side = val;
+    }
+  }
+
+  s_w_sum[tid] = loc_w;
+  s_u_acc[tid] = loc_u;
+  s_v_acc[tid] = loc_v;
+  s_side_max[tid] = loc_side;
+  s_act_cnt[tid] = loc_cnt;
+  barrier();
+
+  for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+    if (tid < stride) {
+      s_w_sum[tid] += s_w_sum[tid + stride];
+      s_u_acc[tid] += s_u_acc[tid + stride];
+      s_v_acc[tid] += s_v_acc[tid + stride];
+      s_side_max[tid] = max(s_side_max[tid], s_side_max[tid + stride]);
+      s_act_cnt[tid] += s_act_cnt[tid + stride];
+    }
+    barrier();
+  }
+
+  if (tid == 0u) {
+    float w_sum = s_w_sum[0];
+    float psr = peak_val / max(s_side_max[0], 0.008);
+    float exp_r = params.gates.x;
+    float max_area = max(36.0, 14.0 * exp_r * exp_r);
+    bool ok = (w_sum > 1e-6) && (float(s_act_cnt[0]) <= max_area) && (psr >= params.gates.y);
+    float conf = clamp(peak_val * 3.5, 0.15, 1.0);
+    result_buf.out_vals[0] = ok ? 1.0 : 0.0;
+    result_buf.out_vals[1] = ok ? (s_u_acc[0] / w_sum) : 0.0;
+    result_buf.out_vals[2] = ok ? (s_v_acc[0] / w_sum) : 0.0;
+    result_buf.out_vals[3] = clamp(1.8 / sqrt(conf), 0.75, 4.0);
+    result_buf.out_vals[4] = conf;
+    result_buf.out_vals[5] = psr;
+  }
+}

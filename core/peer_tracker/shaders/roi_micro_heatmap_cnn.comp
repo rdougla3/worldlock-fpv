@@ -1,0 +1,223 @@
+#version 450
+
+// Single-workgroup (16x16 = 256 threads) 4-Layer Fully-Convolutional 64x64 -> 16x16 Center-of-Mass
+// Keypoint CNN Compute Shader (`MicroHeatmapCnnTracker`).
+// Zero external ML SDK dependencies; runs identically across RTX 4070 SUPER & RK3588S Mali-G610.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_curr_video;
+layout(set = 0, binding = 1) uniform sampler2D u_prev_video;
+layout(std430, set = 0, binding = 2) readonly buffer CnnWeightsBuf { float w[]; } cnn_weights;
+layout(std430, set = 0, binding = 3) coherent buffer ScratchBuf { float data[]; } scratch;
+layout(std430, set = 0, binding = 4) writeonly buffer ResultBuf { float out_vals[16]; } result_buf;
+
+layout(std140, set = 0, binding = 5) uniform RoiComputeParams {
+  mat4 R_prev_from_curr;
+  vec4 intr_f_c;
+  vec4 intr_k;
+  ivec4 roi_rect;
+  ivec4 img_flags;
+  vec4 beacon_dir_thresh;
+  vec4 beacon_luma_glint;
+  vec4 gates;  // expected_quad_radius_px, min_psr, min_conf, ring_r
+} params;
+
+const int OFF_PATCH = 0;      // [3, 64, 64]  = 12288
+const int OFF_L1    = 12288;  // [16, 32, 32] = 16384
+const int OFF_L2    = 28672;  // [24, 16, 16] = 6144
+
+shared float s_sum[256];
+shared float s_hm[256];
+shared float s_probs[256];
+
+float silu(float x) {
+  float xc = clamp(x, -30.0, 30.0);
+  return xc / (1.0 + exp(-xc));
+}
+
+float sigmoid(float x) {
+  float xc = clamp(x, -30.0, 30.0);
+  return 1.0 / (1.0 + exp(-xc));
+}
+
+void main() {
+  uint tid = gl_LocalInvocationIndex;
+  int rw = params.roi_rect.z;
+  int rh = params.roi_rect.w;
+  vec2 inv_img = 1.0 / vec2(textureSize(u_curr_video, 0));
+  float scale_x = float(rw) / 64.0;
+  float scale_y = float(rh) / 64.0;
+
+  // 1. Sample 64x64 ROI patch in BT.709 YCbCr (16 pixels per thread)
+  float y_acc = 0.0;
+  for (int idx = int(tid); idx < 4096; idx += 256) {
+    int py = idx / 64;
+    int px = idx - py * 64;
+    float u = float(params.roi_rect.x) + (float(px) + 0.5) * scale_x;
+    float v = float(params.roi_rect.y) + (float(py) + 0.5) * scale_y;
+    vec3 rgb = texture(u_curr_video, vec2(u, v) * inv_img).rgb;
+    float y = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    float cb = 0.5389 * (rgb.b - y);
+    float cr = 0.6350 * (rgb.r - y);
+    scratch.data[OFF_PATCH + idx] = y;
+    scratch.data[OFF_PATCH + 4096 + idx] = 2.0 * cb;
+    scratch.data[OFF_PATCH + 8192 + idx] = 2.0 * cr;
+    y_acc += y;
+  }
+
+  s_sum[tid] = y_acc;
+  memoryBarrierBuffer();
+  barrier();
+  for (uint s = 128u; s > 0u; s >>= 1u) {
+    if (tid < s) s_sum[tid] += s_sum[tid + s];
+    barrier();
+  }
+  float y_mean = s_sum[0] / 4096.0;
+
+  float var_acc = 0.0;
+  for (int idx = int(tid); idx < 4096; idx += 256) {
+    float d = scratch.data[OFF_PATCH + idx] - y_mean;
+    var_acc += d * d;
+  }
+  s_sum[tid] = var_acc;
+  barrier();
+  for (uint s = 128u; s > 0u; s >>= 1u) {
+    if (tid < s) s_sum[tid] += s_sum[tid + s];
+    barrier();
+  }
+  float inv_std = 1.0 / max(sqrt(s_sum[0] / 4096.0 + 1e-6), 0.08);
+
+  for (int idx = int(tid); idx < 4096; idx += 256) {
+    scratch.data[OFF_PATCH + idx] = (scratch.data[OFF_PATCH + idx] - y_mean) * inv_std;
+  }
+  memoryBarrierBuffer();
+  barrier();
+
+  // 2. Layer 1: Conv2d(3 -> 16, k=3, stride=2, pad=1) + SiLU -> [16, 32, 32] (16384 outputs = 64/thread)
+  for (int out_idx = int(tid); out_idx < 16384; out_idx += 256) {
+    int co = out_idx / 1024;
+    int rem = out_idx - co * 1024;
+    int oy = rem / 32;
+    int ox = rem - oy * 32;
+    float acc = cnn_weights.w[432 + co];
+    for (int ci = 0; ci < 3; ++ci) {
+      int w_base = (co * 3 + ci) * 9;
+      int p_base = OFF_PATCH + ci * 4096;
+      for (int ky = 0; ky < 3; ++ky) {
+        int iy = oy * 2 + ky - 1;
+        if (iy < 0 || iy >= 64) continue;
+        for (int kx = 0; kx < 3; ++kx) {
+          int ix = ox * 2 + kx - 1;
+          if (ix < 0 || ix >= 64) continue;
+          acc += scratch.data[p_base + iy * 64 + ix] * cnn_weights.w[w_base + ky * 3 + kx];
+        }
+      }
+    }
+    scratch.data[OFF_L1 + out_idx] = silu(acc);
+  }
+  memoryBarrierBuffer();
+  barrier();
+
+  // 3. Layer 2: Conv2d(16 -> 24, k=3, stride=2, pad=1) + SiLU -> [24, 16, 16] (6144 outputs = 24/thread)
+  for (int out_idx = int(tid); out_idx < 6144; out_idx += 256) {
+    int co = out_idx / 256;
+    int rem = out_idx - co * 256;
+    int oy = rem / 16;
+    int ox = rem - oy * 16;
+    float acc = cnn_weights.w[3904 + co];
+    for (int ci = 0; ci < 16; ++ci) {
+      int w_base = 448 + (co * 16 + ci) * 9;
+      int l_base = OFF_L1 + ci * 1024;
+      for (int ky = 0; ky < 3; ++ky) {
+        int iy = oy * 2 + ky - 1;
+        if (iy < 0 || iy >= 32) continue;
+        for (int kx = 0; kx < 3; ++kx) {
+          int ix = ox * 2 + kx - 1;
+          if (ix < 0 || ix >= 32) continue;
+          acc += scratch.data[l_base + iy * 32 + ix] * cnn_weights.w[w_base + ky * 3 + kx];
+        }
+      }
+    }
+    scratch.data[OFF_L2 + out_idx] = silu(acc);
+  }
+  memoryBarrierBuffer();
+  barrier();
+
+  // 4. Layer 3 (Dilated=2 Residual) + Layer 4 (1x1 Head) -> 16x16 = 256 cells (1 cell per thread!)
+  int oy = int(tid) / 16;
+  int ox = int(tid) - oy * 16;
+  float head_acc = cnn_weights.w[9160];
+  for (int co = 0; co < 24; ++co) {
+    float res = cnn_weights.w[9112 + co];
+    for (int ci = 0; ci < 24; ++ci) {
+      int w_base = 3928 + (co * 24 + ci) * 9;
+      int l_base = OFF_L2 + ci * 256;
+      for (int ky = 0; ky < 3; ++ky) {
+        int iy = oy + (ky - 1) * 2;
+        if (iy < 0 || iy >= 16) continue;
+        for (int kx = 0; kx < 3; ++kx) {
+          int ix = ox + (kx - 1) * 2;
+          if (ix < 0 || ix >= 16) continue;
+          res += scratch.data[l_base + iy * 16 + ix] * cnn_weights.w[w_base + ky * 3 + kx];
+        }
+      }
+    }
+    float l3_val = scratch.data[OFF_L2 + co * 256 + int(tid)] + silu(res);
+    head_acc += l3_val * cnn_weights.w[9136 + co];
+  }
+
+  s_hm[tid] = head_acc;
+  s_probs[tid] = sigmoid(head_acc);
+  barrier();
+
+  // 5. Decode 16x16 heatmap on thread 0 (256 floats already in fast shared memory)
+  if (tid == 0u) {
+    int gx_max = 0;
+    int gy_max = 0;
+    float z_max = -1e9;
+    for (int i = 0; i < 256; ++i) {
+      if (s_hm[i] > z_max) {
+        z_max = s_hm[i];
+        gy_max = i / 16;
+        gx_max = i - gy_max * 16;
+      }
+    }
+    float p_max = s_probs[gy_max * 16 + gx_max];
+    float side_max = 0.05;
+    for (int gy = 0; gy < 16; ++gy) {
+      for (int gx = 0; gx < 16; ++gx) {
+        if (abs(gx - gx_max) > 2 || abs(gy - gy_max) > 2) {
+          side_max = max(side_max, s_probs[gy * 16 + gx]);
+        }
+      }
+    }
+    float psr = p_max / max(side_max, 0.05);
+    bool ok = (p_max >= params.gates.z) && (psr >= params.gates.y);
+
+    float w_sum = 0.0;
+    float sx = 0.0;
+    float sy = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+      int ny = gy_max + dy;
+      if (ny < 0 || ny >= 16) continue;
+      for (int dx = -1; dx <= 1; ++dx) {
+        int nx = gx_max + dx;
+        if (nx < 0 || nx >= 16) continue;
+        float w = exp(2.0 * (s_hm[ny * 16 + nx] - z_max));
+        w_sum += w;
+        sx += w * (float(nx) + 0.5);
+        sy += w * (float(ny) + 0.5);
+      }
+    }
+    float u_px = float(params.roi_rect.x) + ((sx / max(w_sum, 1e-6)) / 16.0) * float(rw);
+    float v_px = float(params.roi_rect.y) + ((sy / max(w_sum, 1e-6)) / 16.0) * float(rh);
+    float sig = clamp(1.6 * (float(rw) / 64.0) / sqrt(max(p_max, 0.05)), 0.9, 4.5);
+
+    result_buf.out_vals[0] = ok ? 1.0 : 0.0;
+    result_buf.out_vals[1] = ok ? u_px : 0.0;
+    result_buf.out_vals[2] = ok ? v_px : 0.0;
+    result_buf.out_vals[3] = sig;
+    result_buf.out_vals[4] = p_max;
+    result_buf.out_vals[5] = psr;
+  }
+}

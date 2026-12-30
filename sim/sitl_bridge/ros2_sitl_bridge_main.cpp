@@ -43,10 +43,12 @@ extern "C" {
 #include "no_cheat_sensor_injector.hpp"
 #include "nvenc_hevc_encoder.hpp"
 #include "pad_calibrator.hpp"
+#include "peer_swarm_overlay_manager.hpp"
 #include "pose_ring_buffer.hpp"
 #include "static_mesh_occlusion_provider.hpp"
 #include "udp_link_emulator.hpp"
 #include "vulkan_multiview_pipeline.hpp"
+#include "vulkan_roi_compute_dispatcher.hpp"
 #include "drm_lease_presenter.hpp"
 #include "windowed_swapchain_presenter.hpp"
 
@@ -815,7 +817,8 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
       bool record_masks = false,
       double rf_sei_loss_pct = 0.0,
       bool disable_online_clock_sync = false,
-      bool force_boardless_clock_sync = false)
+      bool force_boardless_clock_sync = false,
+      const std::string& peer_tracker_arg = "none")
       : Node("ar_fpv_ros2_sitl_bridge"),
         grade_out_dir_(grade_out_dir),
         enable_window_(enable_window),
@@ -825,6 +828,7 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
         rf_sei_loss_pct_(rf_sei_loss_pct),
         disable_online_clock_sync_(disable_online_clock_sync),
         force_boardless_clock_sync_(force_boardless_clock_sync),
+        peer_tracker_arg_(peer_tracker_arg),
         stamper_(imu_pose_provider_, 0) {
     std::ifstream mfs(manifest_path);
     if (!mfs.is_open()) {
@@ -885,6 +889,35 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
         "/ar_fpv/air/sim_status", qos_ekf,
         [this](const std_msgs::msg::String::SharedPtr msg) { on_sim_status(msg); });
 
+    if (!peer_tracker_arg_.empty() && peer_tracker_arg_ != "none") {
+      ar_fpv::PeerGraphicsConfig pcfg{};
+      if (man.contains("peer_graphics") && man["peer_graphics"].is_object()) {
+        pcfg = ar_fpv::PeerGraphicsConfig::from_json(man["peer_graphics"], true);
+      }
+      pcfg.enabled = true;
+      pcfg.tracker_mode = ar_fpv::PeerGraphicsConfig::tracker_mode_from_string(peer_tracker_arg_);
+      if (peer_tracker_arg_ == "chrominance_strobe") {
+        pcfg.strobe_mode = ar_fpv::ChrominanceStrobeMode::kFrameAlternatingStrobe;
+      }
+      peer_overlay_.set_ego_drone_id("drone_a");
+      peer_overlay_.set_static_occlusion_triangles(occlusion_provider_.expanded_triangles_enu());
+      peer_overlay_.configure_peer_appearance(
+          "drone_b", "#f226d9", ar_fpv::BeaconColorPreset::electric_magenta(), 0u);
+      peer_overlay_.set_config(pcfg);
+      compositor_.set_peer_overlay_manager(&peer_overlay_);
+
+      sub_peer_pose_ = create_subscription<geometry_msgs::msg::PoseStamped>(
+          "/ar_fpv/peer/drone_b/pose_enu_flu", qos_ekf,
+          [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) { on_peer_pose(msg); });
+      sub_peer_twist_ = create_subscription<geometry_msgs::msg::TwistStamped>(
+          "/ar_fpv/peer/drone_b/twist_enu", qos_ekf,
+          [this](const geometry_msgs::msg::TwistStamped::SharedPtr msg) { on_peer_twist(msg); });
+      std::printf(
+          "[ros2_bridge] Multi-drone peer overlay active (tracker=%s, strobe=%s).\n",
+          ar_fpv::PeerGraphicsConfig::tracker_mode_to_string(pcfg.tracker_mode).c_str(),
+          ar_fpv::PeerGraphicsConfig::strobe_mode_to_string(pcfg.strobe_mode).c_str());
+    }
+
     std::printf(
         "[ros2_bridge] Ready on UDPv4! Loaded %zu static .glb occlusion triangles (%zu pad-excluded).\n",
         occlusion_provider_.active_triangle_count(),
@@ -937,6 +970,9 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     out["estimated_camera_clock_offset_us"] = estimated_clock_offset_us_;
     out["estimated_fc_time_offset_us"] = estimated_fc_offset_us_;
     out["estimated_fc_pos_time_offset_us"] = estimated_fc_pos_offset_us_;
+    if (!peer_tracker_arg_.empty() && peer_tracker_arg_ != "none") {
+      out["peer_overlay"] = peer_overlay_.snapshot_diagnostics_json();
+    }
     out["frames"] = graded_frames_json_;
     std::ofstream ofs(grade_out_dir_ + "/ar_output_log.json");
     ofs << out.dump(2);
@@ -2149,6 +2185,19 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     if (!vk_pipeline_.initialize(intr_, pyr_cfg_)) {
       throw std::runtime_error("Failed to initialize VulkanMultiviewPipeline");
     }
+    if (!peer_tracker_arg_.empty() && peer_tracker_arg_ != "none") {
+      // Use GPU compute for single-frame zero-copy trackers; 2-frame motion/strobe uses decoded NV12
+      // planes so recycled FFmpeg AVVkFrame DPB slots never alias previous-frame textures.
+      const bool needs_two_frames =
+          (peer_tracker_arg_ == "ego_motion_contrast" || peer_tracker_arg_ == "chrominance_strobe");
+      if (!needs_two_frames &&
+          roi_gpu_dispatcher_.initialize_shared(
+              vk_pipeline_.shared_video_device(),
+              [this]() { vk_pipeline_.lock_queue(); },
+              [this]() { vk_pipeline_.unlock_queue(); })) {
+        peer_overlay_.set_gpu_dispatcher(&roi_gpu_dispatcher_);
+      }
+    }
     if (!transport_.initialize(vk_pipeline_, intr_, &udp_link_)) {
       throw std::runtime_error("Failed to initialize zero-copy InBandSeiVulkanVideoTransport");
     }
@@ -2512,6 +2561,37 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
           nullptr);
     }
 
+    std::vector<ar_fpv::ColoredVertexEnu> peer_translucent_tris;
+    std::optional<Eigen::Vector3d> fused_peer_b_com_enu;
+    if (!peer_tracker_arg_.empty() && peer_tracker_arg_ != "none" && pad_calib_.valid) {
+      // Provide contiguous NV12 buffer fallback for 2-frame warp trackers while single-frame plugins
+      // execute zero-copy Vulkan Compute directly on pkt_opt->image!
+      const bool needs_cpu_nv12 =
+          (peer_tracker_arg_ == "ego_motion_contrast" || peer_tracker_arg_ == "chrominance_strobe" ||
+           !roi_gpu_dispatcher_.is_initialized());
+      nv12_contiguous_buf_.resize(y_plane_.size() + uv_plane_.size());
+      std::memcpy(nv12_contiguous_buf_.data(), y_plane_.data(), y_plane_.size());
+      std::memcpy(nv12_contiguous_buf_.data() + y_plane_.size(), uv_plane_.data(), uv_plane_.size());
+      ar_fpv::SyncedFramePacket roi_pkt = *pkt_opt;
+      if (needs_cpu_nv12) {
+        roi_pkt.image.vk_image = 0;
+        roi_pkt.image.vk_image_view = 0;
+      }
+      roi_pkt.pose_header.frame_id = static_cast<std::uint64_t>(cam_seq_idx);
+      peer_overlay_.process_ego_frame_and_build_triangles(
+          roi_pkt,
+          resolved.T_world_cam,
+          resolved.resolved_t_exp_mid_us,
+          peer_translucent_tris,
+          std::span<const std::uint8_t>(nv12_contiguous_buf_),
+          ar_fpv::VideoPixelFormat::kNv12Bt709Narrow);
+      if (!resolved.render_world_ar) {
+        peer_translucent_tris.clear();
+      }
+      fused_peer_b_com_enu =
+          peer_overlay_.query_fused_peer_com_enu("drone_b", resolved.resolved_t_exp_mid_us);
+    }
+
     ar_fpv::VulkanRenderMetrics gpu_metrics{};
     vk_pipeline_.render_zero_copy_nv12(
         resolved.T_world_cam,
@@ -2520,7 +2600,8 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
         virtual_gates_enu_,
         resolved.ar_opacity,
         (grade_this_frame || capture_single_preview) ? &composited_rgba8 : nullptr,
-        &gpu_metrics);
+        &gpu_metrics,
+        peer_translucent_tris);
     transport_.release_active_frame(pkt_opt->image.vk_wait_value);
 
     if (capture_single_preview && !composited_rgba8.empty()) {
@@ -2581,23 +2662,34 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
             intr_.height);
         saved_snapshot_png_ = true;
       }
+      if (!peer_tracker_arg_.empty() && peer_tracker_arg_ != "none" && cam_seq_idx == 240) {
+        save_rgba8_png(
+            grade_out_dir_ + "/multi_drone_lead_chase_composite.png",
+            composited_rgba8,
+            intr_.width,
+            intr_.height);
+      }
 
       const Eigen::Vector3d p_est = resolved.T_world_cam.translation();
       const Eigen::Quaterniond q_est = resolved.T_world_cam.unit_quaternion();
       const auto rx_t = transport_.last_timings();
-      graded_frames_json_.push_back(
-          {
-              {"frame_idx", cam_seq_idx},
-              {"sei_t_exp_mid_us", pkt_opt->pose_header.t_exp_mid_us},
-              {"p_enu_cam_est_m", {p_est.x(), p_est.y(), p_est.z()}},
-              {"q_enu_cam_est_xyzw", {q_est.x(), q_est.y(), q_est.z(), q_est.w()}},
-              {"pose_lookup_mode", static_cast<int>(enc_res->access_unit.lookup_mode)},
-              {"coasted_sei", resolved.coasted_frames > 0},
-              {"nvenc_ms", enc_res->nvenc_encode_ms},
-              {"vk_decode_ms", rx_t.vk_video_decode_ms},
-              {"mask_bin", std::string(mask_name)},
-              {"vulkan_gpu_ms", gpu_metrics.total_gpu_ms},
-          });
+      nlohmann::json fj = {
+          {"frame_idx", cam_seq_idx},
+          {"sei_t_exp_mid_us", pkt_opt->pose_header.t_exp_mid_us},
+          {"p_enu_cam_est_m", {p_est.x(), p_est.y(), p_est.z()}},
+          {"q_enu_cam_est_xyzw", {q_est.x(), q_est.y(), q_est.z(), q_est.w()}},
+          {"pose_lookup_mode", static_cast<int>(enc_res->access_unit.lookup_mode)},
+          {"coasted_sei", resolved.coasted_frames > 0},
+          {"nvenc_ms", enc_res->nvenc_encode_ms},
+          {"vk_decode_ms", rx_t.vk_video_decode_ms},
+          {"mask_bin", std::string(mask_name)},
+          {"vulkan_gpu_ms", gpu_metrics.total_gpu_ms},
+      };
+      if (fused_peer_b_com_enu.has_value()) {
+        fj["p_enu_peer_b_fused_m"] = {
+            fused_peer_b_com_enu->x(), fused_peer_b_com_enu->y(), fused_peer_b_com_enu->z()};
+      }
+      graded_frames_json_.push_back(std::move(fj));
     } else if (log_telemetry) {
       // Zero-GPU-readback RAM telemetry logging (< 1 us CPU) for live pilot flight analysis!
       const Eigen::Vector3d p_est = resolved.T_world_cam.translation();
@@ -2620,6 +2712,32 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
     ++rx_frame_idx_;
   }
 
+  void on_peer_twist(const geometry_msgs::msg::TwistStamped::SharedPtr& msg) {
+    latest_peer_v_enu_ = Eigen::Vector3d(
+        msg->twist.linear.x, msg->twist.linear.y, msg->twist.linear.z);
+  }
+
+  void on_peer_pose(const geometry_msgs::msg::PoseStamped::SharedPtr& msg) {
+    ar_fpv::StampedPoseState sp{};
+    sp.t_us = ros_stamp_to_us(msg->header.stamp);
+    const Eigen::Vector3d p_enu(
+        msg->pose.position.x, msg->pose.position.y, msg->pose.position.z);
+    Eigen::Quaterniond q_flu(
+        msg->pose.orientation.w,
+        msg->pose.orientation.x,
+        msg->pose.orientation.y,
+        msg->pose.orientation.z);
+    if (q_flu.squaredNorm() < 1e-12) q_flu = Eigen::Quaterniond::Identity();
+    else q_flu.normalize();
+    sp.T_world_body = Sophus::SE3d(q_flu, p_enu);
+    sp.T_world_cam = sp.T_world_body;
+    sp.v_world_enu = latest_peer_v_enu_;
+    sp.pos_std_m = 0.045f;
+    sp.att_std_rad = 0.004f;
+    sp.flags = ar_fpv::PoseHeaderFlags::kPoseValid | ar_fpv::PoseHeaderFlags::kRtkFixed;
+    peer_overlay_.ingest_peer_pose_state("drone_b", sp);
+  }
+
   std::string grade_out_dir_;
   bool enable_window_ = false;
   bool enable_drm_ = false;
@@ -2628,6 +2746,7 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
   double rf_sei_loss_pct_ = 0.0;
   bool disable_online_clock_sync_ = false;
   bool force_boardless_clock_sync_ = false;
+  std::string peer_tracker_arg_ = "none";
   bool gpu_initialized_ = false;
 
   ar_fpv::KannalaBrandtIntrinsics intr_{};
@@ -2645,14 +2764,20 @@ class Ros2SitlAirGroundBridge : public rclcpp::Node {
   ar_fpv::InBandSeiVulkanVideoTransport transport_;
   ar_fpv::WindowedSwapchainPresenter win_presenter_;
   ar_fpv::DrmLeasePresenter drm_presenter_;
+  ar_fpv::VulkanRoiComputeDispatcher roi_gpu_dispatcher_;
+  ar_fpv::PeerSwarmOverlayManager peer_overlay_;
   ar_fpv::ArCompositorEngine compositor_{pyr_cfg_};
   std::vector<ar_fpv::ColoredVertexEnu> virtual_gates_enu_;
+  std::vector<std::uint8_t> nv12_contiguous_buf_;
+  Eigen::Vector3d latest_peer_v_enu_ = Eigen::Vector3d::Zero();
 
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr sub_ekf_pose_;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr sub_ekf_twist_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_img_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_status_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr sub_peer_pose_;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr sub_peer_twist_;
 
   std::string current_phase_ = "pad_ritual";
   bool sim_complete_ = false;
@@ -2738,6 +2863,7 @@ int main(int argc, char** argv) {
   bool disable_online_clock_sync = false;
   bool force_boardless_clock_sync = false;
   std::string drm_connector = "HDMI-A-1";
+  std::string peer_tracker_arg = "none";
   double timeout_s = 90.0;
 
   for (int i = 1; i < argc; ++i) {
@@ -2760,6 +2886,8 @@ int main(int argc, char** argv) {
       disable_online_clock_sync = true;
     } else if (arg == "--force-boardless-clock-sync") {
       force_boardless_clock_sync = true;
+    } else if (arg == "--peer-tracker" && i + 1 < argc) {
+      peer_tracker_arg = argv[++i];
     } else if (arg == "--timeout-s" && i + 1 < argc) {
       timeout_s = std::atof(argv[++i]);
     }
@@ -2769,7 +2897,8 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_sigint);
     auto node = std::make_shared<Ros2SitlAirGroundBridge>(
         manifest_path, grade_out_dir, enable_window, enable_drm, drm_connector,
-        record_masks, rf_sei_loss_pct, disable_online_clock_sync, force_boardless_clock_sync);
+        record_masks, rf_sei_loss_pct, disable_online_clock_sync, force_boardless_clock_sync,
+        peer_tracker_arg);
     const auto t0 = std::chrono::steady_clock::now();
     while (rclcpp::ok() && !g_sigint_received.load(std::memory_order_relaxed) && !node->finished()) {
       for (int spin_burst = 0; spin_burst < 64; ++spin_burst) {

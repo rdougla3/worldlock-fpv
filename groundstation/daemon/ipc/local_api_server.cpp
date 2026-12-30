@@ -216,6 +216,7 @@ bool GroundstationDaemon::initialize(std::string* out_error) {
   fleet_.set_event_broadcaster(bcast);
   scanner_.set_event_broadcaster(bcast);
   race_.set_event_broadcaster(bcast);
+  race_.set_compositor_pool(&comp_pool_);
 
   fleet_.seed_starter_fleet_if_empty();
   scanner_.seed_starter_arena_if_empty(cfg_.repo_root_hint);
@@ -762,6 +763,62 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
         {"ok", true},
         {"live_race", race_.snapshot_live_race_state()},
         {"compositor", comp_pool_.snapshot_diagnostics_json()},
+    });
+  }
+  if (path_only == "/api/v1/race/peer_graphics") {
+    if (method == "GET") {
+      return HttpResponse::json(200, {
+          {"ok", true},
+          {"peer_graphics", comp_pool_.peer_graphics_config().to_json()},
+      });
+    }
+    if (method == "PATCH" || method == "PUT" || method == "POST") {
+      const auto b = parse_body();
+      PeerGraphicsConfig cfg = comp_pool_.peer_graphics_config();
+      cfg.apply_json_patch(b);
+      comp_pool_.set_peer_graphics_config(cfg);
+      const nlohmann::json cfg_j = cfg.to_json();
+      broadcast_ws_event("peer_graphics_updated", cfg_j);
+      return HttpResponse::json(200, {
+          {"ok", true},
+          {"peer_graphics", cfg_j},
+      });
+    }
+  }
+  if (path_only == "/api/v1/race/gameplay_overlay" &&
+      (method == "PUT" || method == "POST" || method == "PATCH")) {
+    const auto b = parse_body();
+    const std::string drone_id = b.value("drone_id", std::string{});
+    if (drone_id.empty()) {
+      return HttpResponse::error(400, "drone_id is required");
+    }
+    const nlohmann::json state_j =
+        (b.contains("gameplay_state") && b["gameplay_state"].is_object()) ? b["gameplay_state"] : b;
+    const EgoGameplayOverlayState st = EgoGameplayOverlayState::from_json(state_j);
+    if (!comp_pool_.set_drone_gameplay_overlay_state(drone_id, st)) {
+      return HttpResponse::error(404, "No active compositor session for drone_id: " + drone_id);
+    }
+    nlohmann::json targets_j = nlohmann::json::array();
+    for (const auto& t : comp_pool_.get_drone_resolved_peer_targets(drone_id)) {
+      targets_j.push_back({
+          {"peer_id", t.peer_id},
+          {"pose_available", t.pose_available},
+          {"fused_com_enu_m",
+           {t.fused_com_enu_m.x(), t.fused_com_enu_m.y(), t.fused_com_enu_m.z()}},
+          {"range_m", t.range_m},
+          {"boresight_angle_deg", t.boresight_angle_rad * (180.0 / 3.14159265358979323846)},
+          {"in_front_and_in_fov", t.in_front_and_in_fov},
+          {"occluded_by_static_mesh", t.occluded_by_static_mesh},
+          {"cv_obs_valid", t.cv_obs_valid},
+      });
+    }
+    broadcast_ws_event(
+        "gameplay_overlay_updated", {{"drone_id", drone_id}, {"gameplay_state", st.to_json()}});
+    return HttpResponse::json(200, {
+        {"ok", true},
+        {"drone_id", drone_id},
+        {"gameplay_state", st.to_json()},
+        {"resolved_targets", std::move(targets_j)},
     });
   }
   if (path_only == "/api/v1/sessions" && method == "GET") {
