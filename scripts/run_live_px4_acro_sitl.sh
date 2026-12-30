@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Milestone 4 (Task 4.2): Live ExpressLRS Controller + PX4 v1.14.3 + Pegasus 6.0 Acro Flight Launcher.
+# Live ExpressLRS Controller + PX4 v1.14.3 + Pegasus 6.0 + Isaac Sim 6.0.1 Acro Flight & Stress-Gate Launcher.
 #   - Usage (live pilot flight with USB HID ExpressLRS controller + 120 Hz Vulkan window or DRM goggle lease):
-#       ./scripts/run_milestone4_live_acro.sh --window
-#       ./scripts/run_milestone4_live_acro.sh --drm --window
-#   - Usage (automated closed-loop PX4 v1.14.3 + Pegasus 6.0 + AR Bridge smoke test):
-#       ./scripts/run_milestone4_live_acro.sh --autopilot-acro-smoke
+#       ./scripts/run_live_px4_acro_sitl.sh --window
+#       ./scripts/run_live_px4_acro_sitl.sh --drm --window
+#   - Usage (automated closed-loop PX4 v1.14.3 + Pegasus 6.0 + AR Bridge smoke or stress test):
+#       ./scripts/run_live_px4_acro_sitl.sh --autopilot-acro-smoke
+#       ./scripts/run_live_px4_acro_sitl.sh --stress-test --enforce-gates
 
 AR_FPV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${AR_FPV_ROOT}/build"
@@ -137,7 +138,7 @@ done
 rm -rf "${LIVE_DIR}"
 mkdir -p "${ARENA_DIR}" "${LIVE_DIR}" "${GT_BLACKBOX_DIR}" "${BRIDGE_LOG_DIR}"
 
-source "${AR_FPV_ROOT}/scripts/env_milestone3_sitl.sh"
+source "${AR_FPV_ROOT}/scripts/env_isaac_ros2_sitl.sh"
 
 ISAAC_PID=""
 BRIDGE_PID=""

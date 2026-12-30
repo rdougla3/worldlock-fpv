@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "[ar_fpv] Milestone 3 Step 1/2 (sudo): Installing ROS 2 Jazzy + system tools on Ubuntu 24.04 (noble)..."
+echo "[ar_fpv] Step 1/2 (sudo): Installing ROS 2 Jazzy + system tools on Ubuntu 24.04 (noble)..."
 
 sudo apt-get update
 sudo apt-get install -y \
@@ -35,4 +35,4 @@ sudo apt-get install -y \
   ros-jazzy-nav-msgs \
   python3-colcon-common-extensions
 
-echo "[ar_fpv] ROS 2 Jazzy installed! Next run (no sudo needed): ./scripts/setup_milestone3_sitl_userspace.sh"
+echo "[ar_fpv] ROS 2 Jazzy installed! Next run (no sudo needed): ./scripts/setup_isaac_px4_sitl_userspace.sh"

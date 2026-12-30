@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Source this file (`source scripts/env_milestone3_sitl.sh`) to configure:
+# Source this file (`source scripts/env_isaac_ros2_sitl.sh`) to configure:
 #   - Fast-DDS UDPv4 loopback transport (disabling SHM across system ROS 2 Jazzy <-> Isaac Sim 6.0.1)
 #   - Isaac Sim 6.0.1 + Pegasus 6.0 `isaac_run` helper enforcing RTX - Real-Time VRAM guardrails
 
@@ -20,7 +20,7 @@ export FASTRTPS_DEFAULT_PROFILES_FILE="${AR_FPV_ROOT}/sim/isaac_pegasus/fastdds_
 # enabling Isaac Sim's internal ROS 2 Jazzy bridge over UDPv4 in RTX - Real-Time mode.
 isaac_run() {
   if [ ! -x "${ISAACSIM_PYTHON}" ] || [ -z "${ISAACSIM_PATH:-}" ]; then
-    echo "[ar_fpv] Isaac Sim 6.0.1 venv not found at ${ISAACSIM_VENV}. Run ./scripts/setup_milestone3_sitl_userspace.sh first."
+    echo "[ar_fpv] Isaac Sim 6.0.1 venv not found at ${ISAACSIM_VENV}. Run ./scripts/setup_isaac_px4_sitl_userspace.sh first."
     return 1
   fi
 
@@ -56,4 +56,4 @@ isaac_run() {
   )
 }
 
-echo "[ar_fpv] Milestone 3 UDPv4 Fast-DDS + Isaac Sim 6.0.1 environment active (FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS})."
+echo "[ar_fpv] UDPv4 Fast-DDS + Isaac Sim 6.0.1 RTX SITL environment active (FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS})."

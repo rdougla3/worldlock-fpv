@@ -337,45 +337,21 @@ $$T_{\text{cam}}^{\text{world}}(t_{\text{exp}}) = T_{\text{body}}^{\text{world}}
   - **v1 (`WindowedSwapchainPresenter` & `DrmLeasePresenter`):** Both enforce `T_viewer == T_cam(t_exp_mid_us)`. `WindowedSwapchainPresenter` (`VK_PRESENT_MODE_IMMEDIATE_KHR`) runs tear-tolerant low-latency windowed output on a single desktop monitor alongside Isaac Sim during Milestones 1–3; `DrmLeasePresenter` (`VK_EXT_acquire_drm_display` / Linux `DRM/KMS` direct lease with `DRM_MODE_PAGE_FLIP_ASYNC` verified on `nvidia-drm`) claims a dedicated physical HDMI/DP port for zero-frame-buffer `90/120 Hz` goggle scanout in Milestone 4 & Phase 2.
   - **Post-MVP (`VrTimewarpPresenter`):** Projects the composited frame onto a world-anchored curved frustum mesh at `T_world_cam(t_exp)` while re-sampling at 90/120 Hz using live local VR HMD pose (`< 5 ms` head-motion-to-photon latency to prevent VR sickness while the physical drone gimbal slews over the WFB-ng `UplinkControlChannel` to catch up!).
 
-#### 5. Decoupled Multi-Drone Peer Tracking & Elastic 3D World Trails (`IRoiCentroidTracker`)
+#### 5. Decoupled Multi-Drone Peer Tracking, Continuous Spline Contrails & Modular Gameplay Effects (`IRoiCentroidTracker` + `IPeerOverlayEffect`)
 - **Two-Regime Error Decomposition:** Multi-drone peer registration error splits into fast velocity lag ($\mathbf{v}_B(t)\Delta t_{\text{desync}}$, whipping `50–100 cm` in `5G` turns) and slow spatial bias ($\Delta\mathbf{p}_{\text{spatial}}$, `3–20 cm` from canopy multipath or slight pad-datum offsets).
   1. **GNSS-`1PPS` Time Alignment + `PoseRingBuffer(t_exp_mid_us)`:** Eliminates fast velocity lag prior to any image processing and shrinks the dynamic `3σ` ROI search window to `48×48 .. 160×160 px`.
   2. **Pre-CV `.glb` Ray-Occlusion Gate:** Flat AABB-BVH raycast skips ROI CV whenever static terrain/trees lie closer than $r_{\text{RTK}} - 0.35\text{ m}$, preventing false tree-branch locks.
-  3. **Pluggable `IRoiCentroidTracker` (`core/peer_tracker/`):** Supports `NullRoiTracker` (pure RTK), `ChrominanceBeaconTracker` (`< 0.03 ms` Vulkan compute shader for analog DC Electric Magenta/Cyan COB arm cuffs, plus optional `1PPS+FSYNC` frame-alternating full-res luma strobe out to `50+ m`), `EgoMotionContrastTracker` (`R_{\text{cam}}(t_{k-1}\leftarrow t_k)` fisheye ray-warped residual × current-frame surround contrast), and `MicroHeatmapCnnTracker` (`9,161`-weight `64×64 → 16×16` CoM keypoint CNN running natively in a single-workgroup Vulkan Compute Shader with zero external ML SDK lock-in).
-  4. **Ray-Tangent `3-DoF` Bias Kalman Filter & `C¹` Elastic 3D Ribbon:** Projects 2D pixel innovations onto the orthogonal tangent plane at RTK range $r$ (`Mahalanobis χ²` & `PSR ≥ 1.85` gated) so `> 15 Hz` trail-head jitter remains `≤ 0.35 px` RMS while `C¹` Hermite head-blending pins the disappearing 3D ribbon tip directly to the peer quad's CoM.
+  3. **Pluggable `IRoiCentroidTracker` (`core/peer_tracker/`):** Supports `NullRoiTracker` (pure RTK), `ChrominanceBeaconTracker` (`< 0.03 ms` Vulkan compute shader for analog DC Electric Magenta/Cyan COB arm cuffs, plus optional `1PPS+FSYNC` frame-alternating full-res luma strobe out to `50+ m`), `EgoMotionContrastTracker` ($R_{\text{cam}}(t_{k-1}\leftarrow t_k)$ fisheye ray-warped residual × symmetric 4-pair opposite-axis surround blobness CoM), and `MicroHeatmapCnnTracker` (`9,161`-weight `64×64 → 16×16` CoM keypoint CNN running natively in a single-workgroup Vulkan Compute Shader with zero external ML SDK lock-in).
+  4. **Ray-Tangent `3-DoF` Bias Kalman Filter & Modular `IPeerOverlayEffect` Pipeline:** Projects 2D pixel innovations onto the orthogonal tangent plane at RTK range $r$ (`Mahalanobis χ²` & `PSR ≥ 1.85` gated) so `> 15 Hz` trail-head jitter remains `≤ 0.35 px` RMS. Visual emission is decoupled into `IPeerOverlayEffect` plugins gated by authoritative `EgoGameplayOverlayState` (ammo, cooldowns, RC triggers, team targetability): `RibbonTrailOverlayEffect` (continuous `C¹` Catmull-Rom spline **Airplane Contrail** expanding from a tight dense `0.055 m` core to a `0.42 m` / `~0.23 m`-FWHM soft-feathered vapor plume), `DistantDiamondReticleEffect`, and `LockAcquisitionOverlayEffect` for Battle Mode (see [groundstation_and_multi_drone_ar.md](groundstation_and_multi_drone_ar.md)).
 
 ---
 
-## 8. Proposed Monorepo Structure & Phase 1 SITL Roadmap
+## 8. Monorepo Structure & 4-Phase Project Roadmap
 
-### Proposed Workspace Layout (`ar_fpv/`)
-```text
-ar_fpv/
-├── CMakeLists.txt            # Modern C++20 superbuild / targets (x86_64 + aarch64)
-├── docs/                     # ar_fpv_source_of_truth.md, ar_fpv_design_doc.md
-├── include/ar_fpv/           # Public C++20 interfaces (IPoseProvider, IOcclusionProvider, SyncedFramePacket)
-├── core/
-│   ├── pose_buffer/          # Lock-free Sophus SE(3) cubic spline + twist fallback (5B) & ImuPropagatedPoseProvider (5A)
-│   ├── camera_models/        # Kannala-Brandt equidistant model, USD ftheta mapper & 2D ray-direction LUT generator
-│   ├── sei_codec/            # H.265 PREFIX_SEI_NUT packer + au_seq-keyed pre-decoder Annex-B NALU demuxer (0x000003 + CRC32)
-│   └── compositor/           # C++20 Vulkan AR engine (4-face 2x2 tilted-pyramid multiview + Euclidean ray-LUT + Policy β)
-├── providers/
-│   ├── occlusion_static/     # v1 Adaptive-decimated .glb/.ply depth-only 4-face VK_KHR_multiview rasterizer
-│   ├── occlusion_depth/      # Interface/stub for post-MVP live stereo Euclidean ray-depth merge
-│   ├── presenter_window/     # v1 Immediate-mode Vulkan swapchain presenter for single-monitor SITL dev
-│   └── presenter_drm/        # v1 Low-latency Linux DRM/KMS direct lease + async-flip presenter for 90/120 Hz goggles
-├── air/
-│   └── capture_stamper/      # CSI/Isaac frame grabber + FSYNC t_exp_mid_us lookup + low-latency NVENC H.265 + SEI pipeline
-├── sim/
-│   ├── isaac_pegasus/        # Isaac Sim + Pegasus outdoor USD scene, ftheta fisheye rig, AprilTag board, mesh exporter
-│   ├── replay_runner/        # < 2s offline self-contained .h265+SEI / .mcap clip replay harness for fast C++20 CI
-│   ├── injector/             # No-cheat 1 kHz IMU/single-RTK noise, lever-arm, timestamp-offset & netem RF jitter injector
-│   └── grader/               # Automated Python/C++ pixel-slip centroid & occlusion IoU CI benchmark
-└── tools/
-    └── pad_calibrator/       # Pre-arm ground-surveyed True-ENU vertical AprilTag board PnP + pad origin lock
-```
+> [!NOTE]
+> The canonical up-to-date directory layout (`core/`, `groundstation/`, `hardware/`, `providers/`, `air/`, `sim/`, `tools/`, `scripts/`) lives in [ar_fpv_source_of_truth.md](ar_fpv_source_of_truth.md), and the live **4-Phase (`Milestones 1–9`)** task checklist lives in [milestone_tasks.md](milestone_tasks.md).
 
-### Phase 1 SITL Milestones (Iterative Build Order)
+### Historical Phase 1–2 SITL Baseline Milestones (`Milestones 1–5`)
 1. **Milestone 1 — C++20 Core Math, `ENU/FLU/RDF` SEI Protocol & Standalone 4-Face Pyramid `VK_KHR_multiview` Replay:**
    - Scaffold CMake C++20 project (moving/linking docs under `docs/`); implement `FramePoseHeader` (`ENU/FLU/RDF`, `t_exp_mid_us`, `omega_cam_rdf`), H.265 `PREFIX_SEI_NUT` packer & `au_seq`-keyed pre-decoder Annex-B demuxer, `Sophus::SE3d` cubic spline `PoseRingBuffer` with constant-twist fallback (`Option 5B`), 4-face `2×2` tilted-frustum (`~92°–94°` guard-band) `VK_KHR_multiview` + Euclidean-depth Kannala-Brandt ray-LUT Vulkan compositor (`Option 1A`), `StaticMeshOcclusionProvider`, and `WindowedSwapchainPresenter`. Validate deterministic `< 1 px` RMS reprojection and seam-free coarse-triangle occlusion on synthetic 400°/s test vectors in `< 2 seconds`.
 2. **Milestone 2 — Zero-Copy H.265 (`NVENC` → Annex-B SEI → `NVDEC` CUDA-Vulkan FD / `Vulkan Video` `NV12` → `VkImage`) Loopback & Profiler:**

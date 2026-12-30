@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# User-space Milestone 3 SITL installer (NO sudo required; idempotent & driver-620+ compatible):
+# User-space Isaac Sim 6.0.1 + Pegasus 6.0 + PX4 v1.14.3 SITL installer (NO sudo required; idempotent & driver-620+ compatible):
 #   1. Isolated Python venv (~/px4_venv with empy==3.3.4) + PX4-Autopilot v1.14.3 SITL (~/PX4-Autopilot)
 #   2. NVIDIA Isaac Sim 6.0.1.0 (~/isaacsim_venv on native Ubuntu 24.04 Python 3.12 — supports R595+/R620+
 #      drivers without the legacy Isaac Sim 5.1 librtx.scenedb.plugin.so segfault, and bundles ROS 2 Jazzy)
@@ -77,5 +77,5 @@ git -C "${PEGASUS_DIR}" checkout isaac6_jazzy
 export ISAACSIM_PATH="${ISAAC_PKG_PATH}"
 "${ISAAC_VENV}/bin/pip" install --no-build-isolation --editable "${PEGASUS_DIR}/extensions/pegasus.simulator"
 
-echo "=== [DONE] Milestone 3 SITL user-space stack (PX4 v1.14.3 + Isaac Sim 6.0.1 + Pegasus 6.0) is installed! ==="
-echo "Source ./scripts/env_milestone3_sitl.sh to activate UDPv4 Fast-DDS + isaac_run (RTX Real-Time mode)."
+echo "=== [DONE] User-space SITL stack (PX4 v1.14.3 + Isaac Sim 6.0.1 + Pegasus 6.0) is installed! ==="
+echo "Source ./scripts/env_isaac_ros2_sitl.sh to activate UDPv4 Fast-DDS + isaac_run (RTX Real-Time mode)."

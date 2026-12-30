@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-End Milestone 3 No-Cheat Outdoor SITL Validation Runner:
+# End-to-End No-Cheat Outdoor SITL Validation Runner:
 #   1. Launches NVIDIA Isaac Sim 6.0.1 + Pegasus 6.0 (`run_outdoor_sitl.py` in `RTX - Real-Time` mode)
 #      so Omniverse Kit initializes its Vulkan RTX device cleanly without concurrent startup contention.
 #   2. Once `.sim_ready` is signaled (~8.5 s), launches C++20 ROS 2 Jazzy Air-to-Ground Bridge
@@ -32,7 +32,7 @@ mkdir -p "${ARENA_DIR}" "${GT_DIR}" "${AR_DIR}"
 python3 "${AR_FPV_ROOT}/sim/isaac_pegasus/outdoor_arena_builder.py" --out-dir "${ARENA_DIR}"
 
 # Activate Fast-DDS UDPv4 loopback isolation
-source "${AR_FPV_ROOT}/scripts/env_milestone3_sitl.sh"
+source "${AR_FPV_ROOT}/scripts/env_isaac_ros2_sitl.sh"
 
 ISAAC_PID=""
 BRIDGE_PID=""

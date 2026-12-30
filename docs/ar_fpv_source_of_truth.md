@@ -21,6 +21,7 @@
 | **Dynamic Registration Slip** | **< 3.0 px RMS** (`< 1.0 px` synthetic CI) | Evaluated during `400°/s` snap-rolls/pitches on a `120°+` fisheye feed. |
 | **High-Frequency Gate Stability** | **≤ 0.35 px RMS** (`> 15 Hz` shake) | Second-difference residual jitter across hover, cruise, and `200 Hz` EKF updates. |
 | **Occlusion Mask Accuracy** | **> 0.95 IoU** | Automated silhouette comparison against zero-latency ground truth. |
+| **Multi-Drone Peer CoM Lock & Stability** | **< 3.5 px RMS slip**, **≤ 0.45 px RMS** (`> 15 Hz` shake) | `1PPS` `PoseRingBuffer(t_exp_mid_us)` + `.glb` ray-occlusion gate + ROI CV + `3-DoF` Bias-KF. |
 | **Local Arena Pose Accuracy** | **≤ 3 cm** (`ENU` `x, y, z`), **≤ 0.25° RMS** (`R, P, Y`) | Relative to Launch Pad `(0, 0, 0)` origin across a `200 m` arena. |
 | **Active 5" Airframe Payload** | **Tier B2: ~85 g** (`~8.9–9.5 W`, Phase 3 BOM) | **Orange Pi CM5 (`RK3588S`)** + `Arducam B0429` (`AR0234CS`) GS Fisheye (`~85.7 g` single-cam baseline; `J_CAM2` ready for stereo `OpenVINS`) + `ICM-42688-P` SPI IMU + **`WitMotion WTRTK-M20` (`ByNav M20` `10 Hz` `L1/L2/L5`)** Single-RTK (`Tier B1: ~35–45 g` open-sky only). |
 
@@ -107,8 +108,9 @@
    - A precomputed 2D **Kannala-Brandt ray-direction LUT texture** maps each physical output pixel `(u, v)` to its 3D unit ray $\hat{\mathbf{d}}_{\text{cam}}$ (`RDF`), selecting the active pyramid layer and rectilinear `(s, t)` UV in `< 0.15 ms`.
    - Per-face planar hardware `D32_SFLOAT` values are linearized to **Euclidean ray distance $r = \|\mathbf{p}_{\text{cam}}\|$** in the composite shader before computing the **2–4 px depth-discontinuity alpha feather** (and before post-MVP `min(r_multiview_ray, r_live_stereo_uv)` depth merging).
 5. **Premultiplied Translucent Multi-Drone Peer Subpass (`mv_translucent_ar_pipe`):**
-   - `multiview_depth_ar.frag` emits premultiplied RGBA (`vec4(rgb * a, a)`) matching `fullscreen_ray_lut.frag`'s un-premultiply edge resolve (`100%` bit-identical at `a = 1.0`).
-   - Far-to-near sorted translucent peer AR geometry (disappearing `1–2 s` 3D world-space ribbon trails + distant target diamond reticles) renders immediately after opaque virtual gates in the same multiview subpass with `ONE, ONE_MINUS_SRC_ALPHA` and `VK_COMPARE_OP_LESS` against the `.glb` `D32_SFLOAT` depth buffer.
+   - `multiview_depth_ar.frag` emits premultiplied RGBA (`vec4(rgb * a, a)`) matching `fullscreen_ray_lut.frag`'s un-premultiply edge resolve (`100%` bit-identical at `a = 1.0`), while `fullscreen_ray_lut.frag` and all ROI compute shaders normalize UVs via hardware `textureSize(..., 0)` so HEVC CTU-padded DPB `VkImage` surfaces (`1280×736` for `720p`) sample `1:1` without vertical stretch.
+   - Far-to-near sorted translucent peer AR geometry (`DepthSortedPeerQuad`) renders immediately after opaque virtual gates in the same multiview subpass with `ONE, ONE_MINUS_SRC_ALPHA`, `depthTestEnable = VK_TRUE` (`VK_COMPARE_OP_LESS` against `.glb` obstacles and foreground gates), and `depthWriteEnable = VK_FALSE` (preventing feathered translucent vapor strips from Z-clipping each other).
+   - Default racing trails use a continuous `C¹` Catmull-Rom spline **Airplane Contrail** profile (`trail_knot_hz = 90 Hz`, shared mitered per-knot normals, 6-strip quartic $(1 - s^2)^2$ transverse vapor feathering to `alpha = 0` at outer edges, expanding from a tight dense `0.055 m` head core along $u^{0.52}$ up to a `0.42 m` outer skirt / `~0.23 m` FWHM max plume width while dissipating via $(1 - u)^{1.70}$).
 
 ---
 
@@ -118,7 +120,9 @@
 2. **`ISyncedVideoTransport` & `SyncedFramePacket`:** `ArCompositorEngine` consumes `{GpuImageHandle, FramePoseHeader, CameraIntrinsics}` with zero coupling to RF sockets, H.265 codecs, or OS memory handles (`NVDEC` CUDA-Vulkan FD, `Vulkan Video`, `DMA-BUF`, or local onboard CSI).
 3. **`IOcclusionProvider`:** Populates `D32_SFLOAT` occlusion depth (`StaticMeshOcclusionProvider` 4-face multiview rasterizer in v1; `LiveDepthOcclusionProvider` / `HybridOcclusionProvider` in post-MVP).
 4. **`IDisplayPresenter` & `UplinkControlChannel`:** Decouples capture pose `T_world_cam(t_exp_mid)` from viewer pose `T_world_viewer(t_now)` across `WindowedSwapchainPresenter` (`VK_PRESENT_MODE_IMMEDIATE_KHR` for single-monitor SITL), `DrmLeasePresenter` (`VK_EXT_acquire_drm_display` + `DRM_MODE_PAGE_FLIP_ASYNC` for dedicated HDMI goggles), and post-MVP `VrTimewarpPresenter`.
-5. **`IRoiCentroidTracker` & `PeerSwarmOverlayManager` (`include/ar_fpv/peer_drone_tracker.hpp`):** Decouples multi-drone `1PPS`-synchronized `PoseRingBuffer(t_exp_mid_us)` trajectory lookup, `.glb` AABB-BVH pre-CV ray occlusion gating, `3-DoF` ray-tangent `PeerBiasKalmanFilter` ($\chi^2$-gated, `≤ 0.35 px` high-frequency shake), and `C¹` elastic 3D ribbon trail generation from pluggable ROI Center-of-Mass trackers (`NullRoiTracker`, `ChrominanceBeaconTracker` with continuous COB & `1PPS+FSYNC` frame-alternating strobe modes, `EgoMotionContrastTracker`, and zero-SDK Vulkan Compute / C++20 `MicroHeatmapCnnTracker`).
+5. **`IRoiCentroidTracker`, `IPeerOverlayEffect` & `PeerSwarmOverlayManager` (`include/ar_fpv/peer_drone_tracker.hpp`, `core/peer_tracker/`):**
+   - Separates perception (`1PPS` `PoseRingBuffer(t_exp_mid_us)` lookup, `.glb` AABB-BVH pre-CV ray-occlusion gating, pluggable `IRoiCentroidTracker` backends [`NullRoiTracker`, `ChrominanceBeaconTracker` continuous/strobe, `EgoMotionContrastTracker`, and zero-SDK Vulkan Compute / C++20 `MicroHeatmapCnnTracker`], and `3-DoF` ray-tangent `PeerBiasKalmanFilter`) from higher-level gameplay resource/rule conditions (`EgoGameplayOverlayState` — ammo, cooldowns, RC trigger, team `targetable` flags, and `lock_progress_01`) and pluggable visual effects (`IPeerOverlayEffect` — `RibbonTrailOverlayEffect`, `DistantDiamondReticleEffect`, `LockAcquisitionOverlayEffect`, or custom game-mode effects).
+6. **`CompositorSessionPool` (`groundstation/daemon/compositor/`):** Shares one immutable arena `.glb` `StaticMeshOcclusionProvider` across `N` concurrent pilot goggle sessions while isolating each drone's `ArCompositorEngine`, `PolicyBetaCoaster`, next-gate highlight, `PeerSwarmOverlayManager` (strictly excluding `peer_id == ego_drone_id`), and `EgoGameplayOverlayState`.
 
 ---
 
@@ -135,39 +139,60 @@
 ```text
 ar_fpv/
 ├── CMakeLists.txt            # C++20 superbuild / targets (x86_64 + aarch64, Ninja)
-├── docs/                     # ar_fpv_source_of_truth.md, ar_fpv_design_doc.md, milestone_tasks.md
-├── include/ar_fpv/           # Public C++20 interfaces (IPoseProvider, IOcclusionProvider, SyncedFramePacket)
+├── docs/                     # Normative spec, design doc, 4-phase roadmap, architecture refs & audit/
+├── scripts/                  # Capability-named bootstrap, env_isaac_ros2_sitl & SITL validation launchers
+├── include/ar_fpv/           # Public C++20 interfaces (IPoseProvider, IOcclusionProvider, peer_drone_tracker)
 ├── core/
 │   ├── pose_buffer/          # Sophus SE(3) cubic spline + twist fallback & ImuPropagatedPoseProvider
 │   ├── camera_models/        # Kannala-Brandt equidistant model, USD ftheta mapper & 2D ray-LUT generator
 │   ├── sei_codec/            # H.265 PREFIX_SEI_NUT packer & au_seq-keyed pre-decoder Annex-B demuxer
-│   ├── compositor/           # Vulkan 4-face 2x2 tilted-pyramid multiview + ray-LUT + Policy β engine
-│   └── peer_tracker/         # Multi-drone 1PPS spline fusion, 4 ROI CV Vulkan/CPU plugins, Bias KF & 3D trails
+│   ├── compositor/           # Vulkan 4-face 2x2 tilted-pyramid multiview + ray-LUT + translucent subpass
+│   └── peer_tracker/         # 1PPS peer sync, .glb ray gate, 4 Vulkan/CPU ROI plugins, Bias-KF & IPeerOverlayEffect
+├── groundstation/
+│   ├── daemon/               # ar_fpv_gsd C++20 SQLite/HTTP/WS server, ELRS bind, ScanOrchestrator, RaceTiming, SessionPool
+│   └── app/                  # 5-stage Linux desktop React/TypeScript/Three.js/Leaflet Groundstation UI (Tauri v2)
+├── hardware/
+│   ├── kicad/                # Rev 0.3 4-layer Orange Pi CM5 carrier PCB + breakaway ICM-42688-P SPI IMU panel
+│   ├── jlcpcb_submission/    # Validated Gerbers, drills, BOM & 3D CPL placement package (48-gate DFM suite)
+│   ├── camera_imu_nose_assembly/ # CNC & 3DP Arducam B0429 + ICM-42688-P rigid nose housings & schematics
+│   ├── cm5_carrier/          # AOS 5 V5.1 3D mezzanine mount, spacers & exploded CAD assemblies
+│   └── ground_mast/          # Portable surveyed RTK Base + WFB-ng antenna mast CAD
 ├── providers/
 │   ├── occlusion_static/     # Error-bounded .glb/.ply depth-only 4-face multiview rasterizer
 │   ├── occlusion_depth/      # Post-MVP live stereo sensor-grid Euclidean depth merge interface/stub
-│   ├── presenter_window/     # Immediate-mode Vulkan swapchain presenter (single-monitor SITL)
+│   ├── presenter_window/     # Immediate-mode Vulkan swapchain presenter + live FPS HUD
 │   ├── presenter_drm/        # Linux DRM/KMS direct lease + async page-flip presenter (90/120 Hz goggles)
 │   └── transport_sei/        # Loopback/RF UDP MTU link & zero-copy VK_KHR_video_decode_h265 SEI transport
 ├── air/
 │   └── capture_stamper/      # CSI/Isaac frame grabber + FSYNC t_exp_mid_us lookup + NVENC H.265 + SEI
 ├── sim/
-│   ├── isaac_pegasus/        # Isaac Sim + Pegasus outdoor USD scene, ftheta rig, live PX4 acro runner
-│   ├── sitl_bridge/          # ROS 2 Jazzy UDPv4 Air-to-Ground SITL bridge (NVENC + SEI + UDP -> Vulkan Video)
+│   ├── isaac_pegasus/        # Single-drone, compound-urban mapping & 2-drone lead-chase Isaac Sim 6.0.1 RTX runners
+│   ├── sitl_bridge/          # ROS 2 Jazzy UDPv4 Air-to-Ground SITL bridge (NVENC + SEI + peer ROI/contrail composite)
 │   ├── controller/           # Linux evdev USB HID ExpressLRS controller driver & Actual-Rates mapper
 │   ├── benchmark/            # Tier B1 vs. Tier B2 tree-canopy multipath & GNSS-dropout benchmark
 │   ├── replay_runner/        # < 2 s offline self-contained .h265+SEI clip replay harness for fast C++20 CI
 │   ├── loopback_profiler/    # Hardware NVENC -> UDP -> zero-copy Vulkan Video NV12 -> Multiview profiler
 │   ├── injector/             # No-cheat 1 kHz IMU/RTK noise, lever-arm, clock-offset & netem RF jitter injector
-│   └── grader/               # Automated pixel-slip (< 3 px RMS) & occlusion (> 0.95 IoU) CI grader
+│   └── grader/               # Automated gate slip (< 3 px), occlusion (> 0.95 IoU) & peer CoM/shake CI grader
 └── tools/
     ├── pad_calibrator/       # Ground-surveyed True-ENU vertical AprilTag board PnP + pad origin lock
-    └── perf_analyzer/        # Dual-stream flight blackbox & counterfactual error-attribution analyzer
+    ├── perf_analyzer/        # 18-gate flight blackbox & counterfactual error-attribution analyzer
+    ├── arena_mapper/         # GeoJSON 6S oblique planner, single-cam RTK-SfM/MVS + 3D TSDF/QEM .glb reconstructor
+    └── peer_cnn_trainer/     # Reproducible PyTorch/NumPy trainer & verifier for 9,161-param MicroHeatmapCnn
 ```
 
-### Milestone Acceptance Gates
-1. **Milestone 1 (Core Math, `au_seq`-Keyed SEI & `< 2 s` 4-Face Multiview Replay):** `< 1.0 px` RMS reprojection error on synthetic `400°/s` trajectories + seam-free coarse-triangle occlusion across the 4-face `2×2` tilted-frustum pyramid in `< 2 s`.
-2. **Milestone 2 (Zero-Copy `NVENC` → SEI → `NVDEC`/Vulkan `NV12` Loopback):** Zero pose/frame desync under `netem` packet drops (verifying `au_seq` map eviction + `Policy β` 2-frame coasting) and `< 28 ms` loopback latency at `720p120` / `1080p90–120`.
-3. **Milestone 3 (No-Cheat Isaac Sim + Pegasus + PX4 Outdoor SITL & Pad Ritual):** `UDPv4` DDS bridge + `ftheta` parity verified, `ImuPropagatedPoseProvider` camera-IMU bias isolation active, ground-surveyed vertical AprilTag board locks True-ENU datum to `< 1 cm` / `< 0.15°`, passing `< 3.0 px` RMS slip and `> 0.95` occlusion IoU at `400°/s`.
-4. **Milestone 4 (Live Pilot-in-the-Loop Direct `DRM/KMS` Goggle Flight & Tier B1/B2 Benchmark):** Tear-tolerant `DRM_MODE_PAGE_FLIP_ASYNC` verified on `nvidia-drm` into direct-scanout `90/120 Hz` goggles + USB ExpressLRS controller; complete `Tier B1` (`Single-RTK + IMU`) vs. `Tier B2` (`OpenVINS + Single-RTK`) canopy-dropout benchmark.
-5. **Milestone 5 (Phase 2 Flight Blackbox, Counterfactual Attribution & Stability Hardening):** Every live & stress flight evaluated by `ar_fpv_perf_analyzer` passing `|Δt_eff| ≤ 1.0 ms` effective pose-to-photon lag, `≤ 0.35 px` RMS high-frequency gate shake (`≥ 98%` `ExactCubicSpline`), `< 3.0 px` dynamic maneuver slip, `> 0.95` static-mesh occlusion IoU, and bounded crash-impulse recovery prior to Phase 3 physical hardware bring-up.
+### Phase & Milestone Acceptance Gates
+1. **Phase 1 — Single-Drone World-Lock Core (`Milestones 1–4`):**
+   - *M1 (`< 2 s` 4-Face Multiview Replay):* `< 1.0 px` RMS synthetic `400°/s` slip + seam-free 4-face pyramid occlusion.
+   - *M2 (Zero-Copy `NVENC → SEI → Vulkan Video NV12` Loopback):* Zero pose/frame desync under packet drops (`au_seq` eviction + `Policy β`) and `< 28 ms` loopback latency at `720p120` / `1080p90–120`.
+   - *M3 (No-Cheat Outdoor Isaac Sim + PX4 SITL & Pad Ritual):* `UDPv4` DDS bridge + `ftheta` parity, `< 1 cm / < 0.15°` vertical-board Pad Ritual lock, `< 3.0 px` RMS slip, and `> 0.95` occlusion IoU at `400°/s`.
+   - *M4 (Direct `DRM/KMS` Goggle Flight & Tier B1/B2 Benchmark):* `DRM_MODE_PAGE_FLIP_ASYNC` direct scanout into `90/120 Hz` goggles + USB ExpressLRS radio flight + Tier B1/B2 canopy benchmark.
+2. **Phase 2 — Estimator Hardening & Pre-Flight `.glb` Arena Mapping (`Milestone 5` & `Milestone M1`):**
+   - *M5 (18-Gate Counterfactual Blackbox Hardening):* `|Δt_eff| ≤ 1.0 ms`, `≤ 0.35 px` RMS `> 15 Hz` shake (`≥ 98%` `ExactCubicSpline`), `< 3.0 px` dynamic slip, `> 0.95` occlusion IoU, `< 0.50%` hover shimmer, and `≤ 25 ms` crash-impulse recovery across `corridor` and `free3d` live `PX4` flights.
+   - *M1 (Single-Cam RTK-SfM/MVS `.glb` Mapping):* `0` geofence violations (`T ≤ 480 s` 6S flight), `16/16` Isaac `RTX` mesh gates (`≤ 1.85 cm` RMSE, `≤ 3.0 cm` P99 Hausdorff, `> 0.955` 32-view IoU), and `18/18` live `PX4` flight gates on the scanned `.glb`.
+3. **Phase 3 — Groundstation Platform & Multi-Drone AR Game Modes (`Milestones 6–7`):**
+   - *M6 (5-Stage Groundstation & `CompositorSessionPool`):* Zero-CLI geofence-to-`.glb`-to-scenario authoring, disarm-interlocked OTA ELRS binding, fair un-contracted `6-DoF` gate timing, strict per-pilot session/self-trail isolation, and Blackbox Vault SEI integrity.
+   - *M7 (Multi-Drone Peer CoM Tracking & Modular `IPeerOverlayEffect` Game Modes):* `< 3.50 px` RMS fused peer CoM slip, `≤ 0.45 px` RMS `> 15 Hz` trail-head shake, `0` false-positive snaps behind `.glb` obstacles, `< 0.15 ms` single-workgroup Vulkan ROI compute, and deterministic ammo/cooldown/occlusion gating for Racing & Battle Mode effects.
+4. **Phase 4 — Custom Hardware Fab & Physical Field Bring-Up (`Milestones 8–9`):**
+   - *M8 (Custom CM5 Carrier PCB & Opto-Mechanical Fab):* `48/48` automated KiCad/JLCPCB DFM/ERC/DRC/CPL & rigid nose/mezzanine CAD gates.
+   - *M9 (Embedded CM5, `WFB-ng` & Outdoor Multi-Drone Field Flight):* `|Δt_sync| ≤ 0.2 ms` hardware FSYNC, `< 2.5 min` field `.glb` turnaround, `≤ 30 ms` high-speed LED photon-to-photon latency, and outdoor 2-drone AR Race/Battle flight closure.

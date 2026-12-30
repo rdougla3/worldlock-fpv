@@ -56,7 +56,7 @@ fi
 rm -rf "${GT_DIR}" "${AR_DIR}"
 mkdir -p "${ARENA_DIR}" "${GT_DIR}" "${AR_DIR}"
 
-source "${AR_FPV_ROOT}/scripts/env_milestone3_sitl.sh"
+source "${AR_FPV_ROOT}/scripts/env_isaac_ros2_sitl.sh"
 
 ISAAC_PID=""
 BRIDGE_PID=""
