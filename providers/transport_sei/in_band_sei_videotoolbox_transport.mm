@@ -210,7 +210,7 @@ struct InBandSeiVideoToolboxTransport::Impl {
 
     @autoreleasepool {
       NSDictionary* pix_attrs = @{
-        (NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelBufferPixelFormatType_32BGRA),
+        (NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
         (NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
         (NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
       };

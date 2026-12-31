@@ -98,19 +98,21 @@ jobs:
 
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Install LunarG Vulkan SDK (Headers, Loader & glslc)
+      - name: Install LunarG Vulkan SDK (glslc & glslangValidator)
         uses: humbletim/install-vulkan-sdk@v1.2
+        env:
+          VULKAN_SDK: C:/VulkanSDK
         with:
           version: latest
           cache: true
 
-      - name: Install vcpkg C++20 Dependencies & Prebuilt FFmpeg Vulkan Libraries
+      - name: Install vcpkg C++20 & Vulkan Dependencies + Prebuilt FFmpeg
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           $VcpkgExe = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
-          & $VcpkgExe install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3 --triplet x64-windows
+          & $VcpkgExe install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3 vulkan-headers vulkan-loader --triplet x64-windows
 
           $FfmpegZip = "$env:RUNNER_TEMP\ffmpeg-win64.zip"
           Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip" -OutFile $FfmpegZip
