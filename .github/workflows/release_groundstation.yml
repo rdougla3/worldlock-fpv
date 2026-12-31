@@ -115,7 +115,7 @@ jobs:
           & $VcpkgExe install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3 vulkan-headers vulkan-loader --triplet x64-windows
 
           $FfmpegZip = "$env:RUNNER_TEMP\ffmpeg-win64.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip" -OutFile $FfmpegZip
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip" -OutFile $FfmpegZip
           Expand-Archive -Path $FfmpegZip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-extract" -Force
           $ExtractedDir = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-extract" -Directory | Select-Object -First 1
           if (Test-Path "C:\ffmpeg") { Remove-Item "C:\ffmpeg" -Recurse -Force }
@@ -265,9 +265,17 @@ jobs:
           )
 
           APP_BUNDLE="${TAURI_DIR}/target/release/bundle/macos/WorldLock Groundstation.app"
-          # Relocate non-system Homebrew dylibs into Contents/Frameworks for zero-Homebrew portability
+          # Relocate non-system Homebrew dylibs (including @rpath/libvulkan.1.dylib) into Contents/Frameworks for zero-Homebrew portability
           mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
           GSD_IN_APP="${APP_BUNDLE}/Contents/MacOS/ar_fpv_gsd"
+          VK_LOADER_LIB="$(brew --prefix vulkan-loader)/lib/libvulkan.1.dylib"
+          if [[ -f "${VK_LOADER_LIB}" ]]; then
+            cp -Lf "${VK_LOADER_LIB}" "${APP_BUNDLE}/Contents/Frameworks/libvulkan.1.dylib"
+            chmod 0755 "${APP_BUNDLE}/Contents/Frameworks/libvulkan.1.dylib"
+            install_name_tool -id "@executable_path/../Frameworks/libvulkan.1.dylib" \
+              "${APP_BUNDLE}/Contents/Frameworks/libvulkan.1.dylib" || true
+          fi
+          install_name_tool -add_rpath "@executable_path/../Frameworks" "${GSD_IN_APP}" 2>/dev/null || true
           otool -L "${GSD_IN_APP}" | awk '/\/opt\/homebrew\//{print $1}' | while read -r dylib; do
             base="$(basename "${dylib}")"
             cp -Lf "${dylib}" "${APP_BUNDLE}/Contents/Frameworks/${base}"

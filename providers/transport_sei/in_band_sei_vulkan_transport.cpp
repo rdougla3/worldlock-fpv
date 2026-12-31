@@ -14,6 +14,76 @@ extern "C" {
 #include "sei_codec.hpp"
 
 namespace ar_fpv {
+namespace {
+
+template <typename VkDevCtx>
+void configure_ffmpeg_vulkan_queues(
+    VkDevCtx* vk,
+    const SharedVulkanVideoDevice& shared,
+    void (*lock_cb)(AVHWDeviceContext*, std::uint32_t, std::uint32_t),
+    void (*unlock_cb)(AVHWDeviceContext*, std::uint32_t, std::uint32_t)) {
+  if constexpr (requires(VkDevCtx c) { c.qf; c.nb_qf; }) {
+    vk->nb_qf = 0;
+    auto push_qf = [&](int qf_idx,
+                       VkQueueFlagBits flags,
+                       VkVideoCodecOperationFlagBitsKHR vcaps) {
+      if (qf_idx < 0 || vk->nb_qf >= 64) {
+        return;
+      }
+      auto& entry = vk->qf[vk->nb_qf++];
+      entry.idx = qf_idx;
+      entry.num = 1;
+      entry.flags = flags;
+      entry.video_caps = vcaps;
+    };
+    push_qf(shared.qf_graphics,
+            VK_QUEUE_GRAPHICS_BIT,
+            static_cast<VkVideoCodecOperationFlagBitsKHR>(0));
+    push_qf(shared.qf_transfer,
+            VK_QUEUE_TRANSFER_BIT,
+            static_cast<VkVideoCodecOperationFlagBitsKHR>(0));
+    push_qf(shared.qf_compute,
+            VK_QUEUE_COMPUTE_BIT,
+            static_cast<VkVideoCodecOperationFlagBitsKHR>(0));
+    push_qf(shared.qf_video_decode,
+            VK_QUEUE_VIDEO_DECODE_BIT_KHR,
+            VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR);
+  }
+
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+  if constexpr (requires(VkDevCtx c) { c.queue_family_tx_index; }) {
+    vk->queue_family_index = shared.qf_graphics;
+    vk->nb_graphics_queues = 1;
+    vk->queue_family_tx_index = shared.qf_transfer;
+    vk->nb_tx_queues = 1;
+    vk->queue_family_comp_index = shared.qf_compute;
+    vk->nb_comp_queues = 1;
+    vk->queue_family_encode_index = -1;
+    vk->nb_encode_queues = 0;
+    vk->queue_family_decode_index = shared.qf_video_decode;
+    vk->nb_decode_queues = 1;
+  }
+  if constexpr (requires(VkDevCtx c) { c.lock_queue; c.unlock_queue; }) {
+    vk->lock_queue = lock_cb;
+    vk->unlock_queue = unlock_cb;
+  } else {
+    (void)lock_cb;
+    (void)unlock_cb;
+  }
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+}
+
+}  // namespace
 
 struct InBandSeiVulkanVideoTransport::Impl {
   VulkanMultiviewPipeline* pipeline = nullptr;
@@ -131,18 +201,8 @@ bool InBandSeiVulkanVideoTransport::initialize(
   vk->device_features = impl_->f2;
   vk->enabled_dev_extensions = impl_->dev_exts_copy.data();
   vk->nb_enabled_dev_extensions = static_cast<int>(impl_->dev_exts_copy.size());
-  vk->queue_family_index = shared.qf_graphics;
-  vk->nb_graphics_queues = 1;
-  vk->queue_family_tx_index = shared.qf_transfer;
-  vk->nb_tx_queues = 1;
-  vk->queue_family_comp_index = shared.qf_compute;
-  vk->nb_comp_queues = 1;
-  vk->queue_family_encode_index = -1;
-  vk->nb_encode_queues = 0;
-  vk->queue_family_decode_index = shared.qf_video_decode;
-  vk->nb_decode_queues = 1;
-  vk->lock_queue = &Impl::lock_vk_queue_cb;
-  vk->unlock_queue = &Impl::unlock_vk_queue_cb;
+  configure_ffmpeg_vulkan_queues(
+      vk, shared, &Impl::lock_vk_queue_cb, &Impl::unlock_vk_queue_cb);
 
   if (av_hwdevice_ctx_init(impl_->hw_dev_ref) < 0) {
     return false;

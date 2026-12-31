@@ -35,6 +35,13 @@ std::filesystem::path make_temp_test_dir(const std::string& suffix) {
   return p;
 }
 
+void cleanup_temp_test_dir(const std::filesystem::path& p) {
+  // Use error_code overload so Windows NTFS file-lock sharing rules do not throw
+  // while an in-scope SQLite database handle is still closing at test block exit.
+  std::error_code ec;
+  std::filesystem::remove_all(p, ec);
+}
+
 nlohmann::json parse_resp(const ar_fpv::gsd::GroundstationDaemon::HttpResponse& r) {
   const std::string s(r.body.begin(), r.body.end());
   return nlohmann::json::parse(s);
@@ -203,7 +210,7 @@ AR_FPV_TEST(SharedFleetBindingAndPilotMemoryLobby) {
   }
   AR_EXPECT_TRUE(found_match);
 
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 AR_FPV_TEST(SatelliteGeofencePreviewAnd3dArenaScanToGlb) {
@@ -254,7 +261,7 @@ AR_FPV_TEST(SatelliteGeofencePreviewAnd3dArenaScanToGlb) {
   AR_EXPECT_TRUE(glb_http.body.size() > 128u);
   AR_EXPECT_TRUE(std::memcmp(glb_http.body.data(), "glTF", 4) == 0);
 
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 AR_FPV_TEST(MultiDrone6DofRaceTimingFairHitboxAndBlackboxVault) {
@@ -428,7 +435,7 @@ AR_FPV_TEST(MultiDrone6DofRaceTimingFairHitboxAndBlackboxVault) {
     AR_EXPECT_TRUE((unpacked_sei->flags & PoseHeaderFlags::kPoseValid) != 0);
   }
 
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 AR_FPV_TEST(LiveLoopbackHttpAndTileCacheRoundtrip) {
@@ -477,7 +484,7 @@ AR_FPV_TEST(LiveLoopbackHttpAndTileCacheRoundtrip) {
   AR_EXPECT_TRUE(tile_raw.find("<svg") != std::string::npos);
 
   daemon.stop_server();
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 AR_FPV_TEST(MultiDronePeerTrailCompositorSessionIsolation) {
@@ -617,7 +624,7 @@ AR_FPV_TEST(MultiDronePeerTrailCompositorSessionIsolation) {
   daemon.compositor_pool().process_drone_frame("drone_alpha", pkt_alpha, &ga, &pa);
   AR_EXPECT_TRUE(pa.empty());
 
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 AR_FPV_TEST(MastBridgeUdpTelemetryHeartbeatAndRtpH265Reassembly) {
@@ -782,7 +789,7 @@ AR_FPV_TEST(MastBridgeUdpTelemetryHeartbeatAndRtpH265Reassembly) {
   AR_EXPECT_TRUE(unpacked->frame_id == 77ULL);
   AR_EXPECT_TRUE(unpacked->t_exp_mid_us == 5500000ULL);
 
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 AR_FPV_TEST(StaticWebAssetServingPathTraversalAndAuthShutdown) {
@@ -852,7 +859,7 @@ AR_FPV_TEST(StaticWebAssetServingPathTraversalAndAuthShutdown) {
   AR_EXPECT_TRUE(daemon.shutdown_requested());
   AR_EXPECT_TRUE(cb_fired);
 
-  std::filesystem::remove_all(tmp);
+  cleanup_temp_test_dir(tmp);
 }
 
 #if defined(AR_FPV_HAS_VULKAN)

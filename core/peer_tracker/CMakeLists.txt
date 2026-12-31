@@ -14,7 +14,9 @@ target_include_directories(ar_fpv_peer_tracker PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}/../compositor
 )
-target_compile_options(ar_fpv_peer_tracker PRIVATE -Wno-missing-field-initializers)
+if(NOT MSVC)
+  target_compile_options(ar_fpv_peer_tracker PRIVATE -Wno-missing-field-initializers)
+endif()
 target_link_libraries(ar_fpv_peer_tracker PUBLIC
   ar_fpv_interfaces
   ar_fpv_camera_models

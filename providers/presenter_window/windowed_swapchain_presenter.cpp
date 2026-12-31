@@ -9,7 +9,6 @@
 #include <string_view>
 #include <vector>
 
-#if defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -17,11 +16,16 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#ifndef VK_USE_PLATFORM_WIN32_KHR
+#if defined(AR_FPV_HAS_VULKAN) && !defined(VK_USE_PLATFORM_WIN32_KHR)
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
 #endif
+
+#if defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #if defined(_WIN32)
@@ -469,7 +473,123 @@ std::uint64_t WindowedSwapchainPresenter::presented_frames() const noexcept {
 
 std::vector<DisplayOutputDescriptor> WindowedSwapchainPresenter::enumerate_display_outputs() {
   std::vector<DisplayOutputDescriptor> out;
-#if defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
+#if defined(_WIN32)
+  auto wide_to_utf8 = [](const wchar_t* ws) -> std::string {
+    if (ws == nullptr || ws[0] == L'\0') return {};
+    const int needed = ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string s(static_cast<std::size_t>(needed - 1), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, s.data(), needed, nullptr, nullptr);
+    return s;
+  };
+
+  std::uint32_t active_idx = 0;
+  for (DWORD dev_idx = 0; dev_idx < 16; ++dev_idx) {
+    DISPLAY_DEVICEW dd{};
+    dd.cb = sizeof(dd);
+    if (!::EnumDisplayDevicesW(nullptr, dev_idx, &dd, 0)) {
+      break;
+    }
+    if ((dd.StateFlags & DISPLAY_DEVICE_ACTIVE) == 0) {
+      continue;
+    }
+    DisplayOutputDescriptor desc{};
+    desc.monitor_index = active_idx++;
+    const std::string dev_name = wide_to_utf8(dd.DeviceName);
+    const std::string dev_str = wide_to_utf8(dd.DeviceString);
+    desc.name = "DISP-" + std::to_string(desc.monitor_index) +
+                (dev_str.empty() ? (dev_name.empty() ? "" : (":" + dev_name)) : (":" + dev_str));
+    desc.connected = true;
+    desc.is_primary_desktop = ((dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0);
+
+    DEVMODEW cur_dm{};
+    cur_dm.dmSize = sizeof(cur_dm);
+    const bool have_cur =
+        (::EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &cur_dm) != FALSE);
+
+    for (DWORD mode_idx = 0; mode_idx < 512; ++mode_idx) {
+      DEVMODEW dm{};
+      dm.dmSize = sizeof(dm);
+      if (!::EnumDisplaySettingsW(dd.DeviceName, mode_idx, &dm)) {
+        break;
+      }
+      if (dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0) {
+        continue;
+      }
+      const double hz = (dm.dmDisplayFrequency > 1) ? static_cast<double>(dm.dmDisplayFrequency) : 60.0;
+      const auto w = static_cast<std::uint32_t>(dm.dmPelsWidth);
+      const auto h = static_cast<std::uint32_t>(dm.dmPelsHeight);
+      const bool dup = std::any_of(desc.modes.begin(), desc.modes.end(), [&](const auto& m) {
+        return m.width == w && m.height == h && std::abs(m.refresh_hz - hz) < 0.5;
+      });
+      if (dup) {
+        continue;
+      }
+      desc.max_refresh_hz = std::max(desc.max_refresh_hz, hz);
+      const bool pref = have_cur &&
+                        dm.dmPelsWidth == cur_dm.dmPelsWidth &&
+                        dm.dmPelsHeight == cur_dm.dmPelsHeight &&
+                        dm.dmDisplayFrequency == cur_dm.dmDisplayFrequency;
+      desc.modes.push_back({w, h, hz, pref});
+    }
+    out.push_back(std::move(desc));
+  }
+#elif defined(__APPLE__)
+  // Thread-safe CoreGraphics display enumeration (safe on background HTTP / daemon threads
+  // without touching AppKit NSApplication main-thread event queues).
+  CGDirectDisplayID displays[16]{};
+  std::uint32_t disp_cnt = 0;
+  if (CGGetActiveDisplayList(16, displays, &disp_cnt) == kCGErrorSuccess && disp_cnt > 0) {
+    const CGDirectDisplayID main_id = CGMainDisplayID();
+    for (std::uint32_t i = 0; i < disp_cnt; ++i) {
+      const CGDirectDisplayID did = displays[i];
+      DisplayOutputDescriptor desc{};
+      desc.monitor_index = i;
+      desc.name = "DISP-" + std::to_string(i) + (CGDisplayIsBuiltin(did) ? ":BuiltIn" : ":External");
+      desc.connected = true;
+      desc.is_primary_desktop = (did == main_id);
+
+      CGDisplayModeRef cur_mode = CGDisplayCopyDisplayMode(did);
+      const std::uint32_t cur_w = cur_mode ? static_cast<std::uint32_t>(CGDisplayModeGetWidth(cur_mode))
+                                           : static_cast<std::uint32_t>(CGDisplayPixelsWide(did));
+      const std::uint32_t cur_h = cur_mode ? static_cast<std::uint32_t>(CGDisplayModeGetHeight(cur_mode))
+                                           : static_cast<std::uint32_t>(CGDisplayPixelsHigh(did));
+      double cur_hz = cur_mode ? CGDisplayModeGetRefreshRate(cur_mode) : 60.0;
+      if (cur_hz <= 1.0) cur_hz = 60.0;
+
+      CFArrayRef all_modes = CGDisplayCopyAllDisplayModes(did, nullptr);
+      if (all_modes != nullptr) {
+        const CFIndex n_modes = CFArrayGetCount(all_modes);
+        for (CFIndex k = 0; k < n_modes; ++k) {
+          auto mode = static_cast<CGDisplayModeRef>(
+              const_cast<void*>(CFArrayGetValueAtIndex(all_modes, k)));
+          if (mode == nullptr) continue;
+          const auto w = static_cast<std::uint32_t>(CGDisplayModeGetWidth(mode));
+          const auto h = static_cast<std::uint32_t>(CGDisplayModeGetHeight(mode));
+          if (w == 0 || h == 0) continue;
+          double hz = CGDisplayModeGetRefreshRate(mode);
+          if (hz <= 1.0) hz = 60.0;
+          const bool dup = std::any_of(desc.modes.begin(), desc.modes.end(), [&](const auto& m) {
+            return m.width == w && m.height == h && std::abs(m.refresh_hz - hz) < 0.5;
+          });
+          if (dup) continue;
+          desc.max_refresh_hz = std::max(desc.max_refresh_hz, hz);
+          const bool pref = (w == cur_w && h == cur_h && std::abs(hz - cur_hz) < 0.5);
+          desc.modes.push_back({w, h, hz, pref});
+        }
+        CFRelease(all_modes);
+      }
+      if (desc.modes.empty() && cur_w > 0 && cur_h > 0) {
+        desc.max_refresh_hz = cur_hz;
+        desc.modes.push_back({cur_w, cur_h, cur_hz, true});
+      }
+      if (cur_mode != nullptr) {
+        CGDisplayModeRelease(cur_mode);
+      }
+      out.push_back(std::move(desc));
+    }
+  }
+#elif defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
   if (glfwInit() != GLFW_TRUE) {
     return out;
   }

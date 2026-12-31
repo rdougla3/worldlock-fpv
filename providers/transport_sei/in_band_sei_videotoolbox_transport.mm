@@ -336,7 +336,8 @@ struct InBandSeiVideoToolboxTransport::Impl {
       fb_staging_buf = VK_NULL_HANDLE;
       fb_staging_mem = VK_NULL_HANDLE;
 
-      VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+      VkBufferCreateInfo bci{};
+      bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
       bci.size = need;
       bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
       bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -349,7 +350,8 @@ struct InBandSeiVideoToolboxTransport::Impl {
       const std::uint32_t mt = find_mem_type(
           phys, mr.memoryTypeBits,
           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-      VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+      VkMemoryAllocateInfo mai{};
+      mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
       mai.allocationSize = mr.size;
       mai.memoryTypeIndex = mt;
       if (mt == UINT32_MAX || vkAllocateMemory(dev, &mai, nullptr, &fb_staging_mem) != VK_SUCCESS ||
@@ -369,7 +371,8 @@ struct InBandSeiVideoToolboxTransport::Impl {
       fb_image = VK_NULL_HANDLE;
       fb_image_mem = VK_NULL_HANDLE;
 
-      VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+      VkImageCreateInfo ici{};
+      ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
       ici.imageType = VK_IMAGE_TYPE_2D;
       ici.format = VK_FORMAT_B8G8R8A8_UNORM;
       ici.extent = {w, h, 1u};
@@ -387,7 +390,8 @@ struct InBandSeiVideoToolboxTransport::Impl {
       VkMemoryRequirements mr{};
       vkGetImageMemoryRequirements(dev, fb_image, &mr);
       const std::uint32_t mt = find_mem_type(phys, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-      VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+      VkMemoryAllocateInfo mai{};
+      mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
       mai.allocationSize = mr.size;
       mai.memoryTypeIndex = mt;
       if (mt == UINT32_MAX || vkAllocateMemory(dev, &mai, nullptr, &fb_image_mem) != VK_SUCCESS ||
@@ -395,7 +399,8 @@ struct InBandSeiVideoToolboxTransport::Impl {
         pipeline->unlock_queue();
         return false;
       }
-      VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+      VkImageViewCreateInfo ivci{};
+      ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
       ivci.image = fb_image;
       ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
       ivci.format = VK_FORMAT_B8G8R8A8_UNORM;
@@ -418,11 +423,13 @@ struct InBandSeiVideoToolboxTransport::Impl {
     CVPixelBufferUnlockBaseAddress(img_buf, kCVPixelBufferLock_ReadOnly);
 
     vkResetCommandBuffer(cmd, 0);
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
 
-    VkImageMemoryBarrier b0{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    VkImageMemoryBarrier b0{};
+    b0.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     b0.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     b0.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b0.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -450,7 +457,8 @@ struct InBandSeiVideoToolboxTransport::Impl {
         0, 0, nullptr, 0, nullptr, 1, &b1);
 
     vkEndCommandBuffer(cmd);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
     vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
@@ -531,13 +539,15 @@ bool InBandSeiVideoToolboxTransport::initialize(
   impl_->queue = reinterpret_cast<VkQueue>(shared.vk_graphics_queue);
   impl_->qf_gfx = static_cast<std::uint32_t>(shared.qf_graphics);
 
-  VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  VkCommandPoolCreateInfo cpci{};
+  cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
   cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   cpci.queueFamilyIndex = impl_->qf_gfx;
   if (vkCreateCommandPool(impl_->dev, &cpci, nullptr, &impl_->cmd_pool) != VK_SUCCESS) {
     return false;
   }
-  VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  VkCommandBufferAllocateInfo cbai{};
+  cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
   cbai.commandPool = impl_->cmd_pool;
   cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   cbai.commandBufferCount = 1;

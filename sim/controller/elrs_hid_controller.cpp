@@ -12,6 +12,23 @@
 #include <linux/input.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <mmsystem.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/hid/IOHIDKeys.h>
+#include <IOKit/hid/IOHIDManager.h>
+#include <pthread.h>
+#if defined(AR_FPV_HAS_GLFW_HID)
+#include <GLFW/glfw3.h>
+#endif
 #elif defined(AR_FPV_HAS_GLFW_HID)
 #include <GLFW/glfw3.h>
 #endif
@@ -130,6 +147,141 @@ std::vector<DiscoveredHidJoystick> ElrsHidController::enumerate_hid_joysticks() 
               }
               return a.evdev_path < b.evdev_path;
             });
+#elif defined(_WIN32)
+  const UINT num_devs = std::min<UINT>(::joyGetNumDevs(), 16u);
+  for (UINT jid = 0; jid < num_devs; ++jid) {
+    JOYINFOEX ji{};
+    ji.dwSize = sizeof(ji);
+    ji.dwFlags = JOY_RETURNALL;
+    if (::joyGetPosEx(jid, &ji) != JOYERR_NOERROR) {
+      continue;
+    }
+    JOYCAPSW caps{};
+    if (::joyGetDevCapsW(jid, &caps, sizeof(caps)) != JOYERR_NOERROR || caps.wNumAxes < 4) {
+      continue;
+    }
+    std::string dev_name = "USB HID Controller";
+    if (caps.szPname[0] != L'\0') {
+      const int needed = ::WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, nullptr, 0, nullptr, nullptr);
+      if (needed > 1) {
+        dev_name.assign(static_cast<std::size_t>(needed - 1), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, dev_name.data(), needed, nullptr, nullptr);
+      }
+    }
+    DiscoveredHidJoystick info{};
+    info.evdev_path = "hid:joy" + std::to_string(jid);
+    info.device_name = std::move(dev_name);
+    info.num_abs_axes = static_cast<int>(caps.wNumAxes);
+    info.matches_elrs_edgetx = is_elrs_or_edgetx_name(info.device_name);
+    out.push_back(std::move(info));
+  }
+  std::sort(out.begin(), out.end(),
+            [](const DiscoveredHidJoystick& a, const DiscoveredHidJoystick& b) {
+              if (a.matches_elrs_edgetx != b.matches_elrs_edgetx) {
+                return a.matches_elrs_edgetx > b.matches_elrs_edgetx;
+              }
+              return a.evdev_path < b.evdev_path;
+            });
+#elif defined(__APPLE__)
+  // On macOS Cocoa, GLFW's glfwInit()/glfwPollEvents() invoke [NSApp nextEventMatchingMask:...]
+  // which throws NSInternalInconsistencyException if called off the main thread (such as from
+  // GroundstationDaemon's background tick_thread_ or HTTP worker threads). When off the main
+  // thread, enumerate joysticks/gamepads thread-safely via IOKit IOHIDManager without touching AppKit.
+  if (pthread_main_np() == 0) {
+    IOHIDManagerRef mgr = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+    if (mgr != nullptr) {
+      auto make_match_dict = [](int usage_page, int usage) -> CFMutableDictionaryRef {
+        CFMutableDictionaryRef dict = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        if (dict == nullptr) return nullptr;
+        CFNumberRef page_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage_page);
+        CFNumberRef usage_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage);
+        if (page_num != nullptr) {
+          CFDictionarySetValue(dict, CFSTR(kIOHIDDeviceUsagePageKey), page_num);
+          CFRelease(page_num);
+        }
+        if (usage_num != nullptr) {
+          CFDictionarySetValue(dict, CFSTR(kIOHIDDeviceUsageKey), usage_num);
+          CFRelease(usage_num);
+        }
+        return dict;
+      };
+      // Generic Desktop (0x01): Joystick (0x04), GamePad (0x05), MultiAxisController (0x08)
+      CFMutableArrayRef criteria = CFArrayCreateMutable(kCFAllocatorDefault, 3, &kCFTypeArrayCallBacks);
+      if (criteria != nullptr) {
+        for (int usage : {0x04, 0x05, 0x08}) {
+          if (CFMutableDictionaryRef d = make_match_dict(0x01, usage)) {
+            CFArrayAppendValue(criteria, d);
+            CFRelease(d);
+          }
+        }
+        IOHIDManagerSetDeviceMatchingMultiple(mgr, criteria);
+        CFRelease(criteria);
+      }
+      if (CFSetRef dev_set = IOHIDManagerCopyDevices(mgr)) {
+        const CFIndex n = CFSetGetCount(dev_set);
+        if (n > 0) {
+          std::vector<const void*> vals(static_cast<std::size_t>(n), nullptr);
+          CFSetGetValues(dev_set, vals.data());
+          int idx = 0;
+          for (const void* raw_dev : vals) {
+            auto dev = static_cast<IOHIDDeviceRef>(const_cast<void*>(raw_dev));
+            if (dev == nullptr) continue;
+            std::string prod_name = "USB HID Controller";
+            if (CFTypeRef prop = IOHIDDeviceGetProperty(dev, CFSTR(kIOHIDProductKey))) {
+              if (CFGetTypeID(prop) == CFStringGetTypeID()) {
+                char buf[256]{};
+                if (CFStringGetCString(
+                        static_cast<CFStringRef>(prop), buf, sizeof(buf), kCFStringEncodingUTF8)) {
+                  prod_name = buf;
+                }
+              }
+            }
+            DiscoveredHidJoystick info{};
+            info.evdev_path = "iokit:joy" + std::to_string(idx++);
+            info.device_name = std::move(prod_name);
+            info.num_abs_axes = 6;
+            info.matches_elrs_edgetx = is_elrs_or_edgetx_name(info.device_name);
+            out.push_back(std::move(info));
+          }
+        }
+        CFRelease(dev_set);
+      }
+      CFRelease(mgr);
+    }
+    std::sort(out.begin(), out.end(),
+              [](const DiscoveredHidJoystick& a, const DiscoveredHidJoystick& b) {
+                if (a.matches_elrs_edgetx != b.matches_elrs_edgetx) {
+                  return a.matches_elrs_edgetx > b.matches_elrs_edgetx;
+                }
+                return a.evdev_path < b.evdev_path;
+              });
+  }
+#if defined(AR_FPV_HAS_GLFW_HID)
+  else if (glfwInit() == GLFW_TRUE) {
+    glfwPollEvents();
+    for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST; ++jid) {
+      if (glfwJoystickPresent(jid) != GLFW_TRUE) continue;
+      int axes_cnt = 0;
+      (void)glfwGetJoystickAxes(jid, &axes_cnt);
+      if (axes_cnt < 4) continue;
+      const char* raw_name = glfwGetJoystickName(jid);
+      DiscoveredHidJoystick info{};
+      info.evdev_path = "hid:joy" + std::to_string(jid);
+      info.device_name = (raw_name != nullptr) ? raw_name : "USB HID Controller";
+      info.num_abs_axes = axes_cnt;
+      info.matches_elrs_edgetx = is_elrs_or_edgetx_name(info.device_name);
+      out.push_back(std::move(info));
+    }
+    std::sort(out.begin(), out.end(),
+              [](const DiscoveredHidJoystick& a, const DiscoveredHidJoystick& b) {
+                if (a.matches_elrs_edgetx != b.matches_elrs_edgetx) {
+                  return a.matches_elrs_edgetx > b.matches_elrs_edgetx;
+                }
+                return a.evdev_path < b.evdev_path;
+              });
+  }
+#endif
 #elif defined(AR_FPV_HAS_GLFW_HID)
   if (glfwInit() == GLFW_TRUE) {
     glfwPollEvents();
@@ -285,7 +437,7 @@ bool ElrsHidController::open_device(std::string* out_status) {
     *out_status = "Opened ExpressLRS/HID controller '" + device_name_ + "' at " + device_path_;
   }
   return true;
-#elif defined(AR_FPV_HAS_GLFW_HID)
+#elif defined(_WIN32) || defined(AR_FPV_HAS_GLFW_HID)
   const auto devs = enumerate_hid_joysticks();
   if (devs.empty()) {
     if (out_status) {
@@ -308,6 +460,10 @@ bool ElrsHidController::open_device(std::string* out_status) {
       *out_status = "Opened USB HID controller '" + device_name_ + "' (" + device_path_ + ")";
     }
     return true;
+  }
+  if (out_status) {
+    *out_status = "Detected USB HID controller '" + chosen->device_name +
+                  "' (" + chosen->evdev_path + "), main-thread polling required";
   }
   return false;
 #else
@@ -353,8 +509,31 @@ ElrsStickState ElrsHidController::poll_latest(std::uint64_t t_host_us) noexcept 
       }
     }
   }
+#elif defined(_WIN32)
+  if (glfw_joy_id_ >= 0) {
+    JOYINFOEX ji{};
+    ji.dwSize = sizeof(ji);
+    ji.dwFlags = JOY_RETURNALL;
+    if (::joyGetPosEx(static_cast<UINT>(glfw_joy_id_), &ji) == JOYERR_NOERROR) {
+      const std::array<DWORD, 6> raw_axes = {
+          ji.dwXpos, ji.dwYpos, ji.dwZpos, ji.dwRpos, ji.dwUpos, ji.dwVpos};
+      for (std::size_t i = 0; i < raw_axes.size(); ++i) {
+        raw_channels_norm_[i] =
+            std::clamp((static_cast<double>(raw_axes[i]) - 32767.5) / 32767.5, -1.0, +1.0);
+      }
+      if ((ji.dwButtons & 0x1u) != 0u) {
+        btn_arm_latched_ = true;
+      }
+    }
+  }
 #elif defined(AR_FPV_HAS_GLFW_HID)
-  if (glfw_joy_id_ >= 0 && glfwJoystickPresent(glfw_joy_id_) == GLFW_TRUE) {
+#if defined(__APPLE__)
+  if (pthread_main_np() != 0 && glfw_joy_id_ >= 0 &&
+      glfwJoystickPresent(glfw_joy_id_) == GLFW_TRUE)
+#else
+  if (glfw_joy_id_ >= 0 && glfwJoystickPresent(glfw_joy_id_) == GLFW_TRUE)
+#endif
+  {
     glfwPollEvents();
     int axes_cnt = 0;
     const float* axes = glfwGetJoystickAxes(glfw_joy_id_, &axes_cnt);
