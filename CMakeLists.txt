@@ -32,26 +32,26 @@ endif()
 
 include(FetchContent)
 
-# 1. Eigen3 (Required across pose_buffer, camera_models, compositor, pad_calibrator)
-find_package(Eigen3 3.4 REQUIRED NO_MODULE)
+# 1. Eigen3 (Supports both Eigen 3.4.x on Ubuntu 24.04 and Eigen 5.x on vcpkg / Homebrew)
+find_package(Eigen3 REQUIRED NO_MODULE)
 
-# 2. Sophus (Header-only Lie group SE(3)/SO(3); uses system package if installed, else FetchContent)
+# 2. Sophus (Header-only Lie group SE(3)/SO(3); uses system package if installed, else FetchContent
+#    with SOURCE_SUBDIR skip so Sophus's legacy CMakeLists doesn't reject Eigen 5.x)
 find_package(Sophus QUIET)
 if(NOT Sophus_FOUND)
   message(STATUS "[ar_fpv] System Sophus not found; fetching header-only strasdat/Sophus 1.24.6...")
-  set(BUILD_SOPHUS_TESTS OFF CACHE BOOL "" FORCE)
-  set(BUILD_SOPHUS_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(SOPHUS_USE_BASIC_LOGGING ON CACHE BOOL "" FORCE)
   FetchContent_Declare(
     sophus
     GIT_REPOSITORY https://github.com/strasdat/Sophus.git
     GIT_TAG 1.24.6
     GIT_SHALLOW TRUE
+    SOURCE_SUBDIR "__header_only_skip_cmake__"
   )
   FetchContent_MakeAvailable(sophus)
   if(NOT TARGET Sophus::Sophus)
     add_library(Sophus::Sophus INTERFACE IMPORTED)
     target_include_directories(Sophus::Sophus INTERFACE ${sophus_SOURCE_DIR})
+    target_compile_definitions(Sophus::Sophus INTERFACE SOPHUS_USE_BASIC_LOGGING=1)
     target_link_libraries(Sophus::Sophus INTERFACE Eigen3::Eigen)
   endif()
 endif()

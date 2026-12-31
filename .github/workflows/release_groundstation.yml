@@ -53,6 +53,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: groundstation/app/src-tauri -> target
+          cache-on-failure: "true"
 
       - name: Build & Run GSS C++20 Unit Tests (Embedded SPIR-V + Portable Mode)
         run: |
@@ -106,6 +107,8 @@ jobs:
       - name: Install vcpkg C++20 Dependencies & Prebuilt FFmpeg Vulkan Libraries
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $VcpkgExe = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
           & $VcpkgExe install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3 --triplet x64-windows
 
@@ -126,10 +129,13 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: groundstation/app/src-tauri -> target
+          cache-on-failure: "true"
 
       - name: Build & Verify Windows C++20 Groundstation Daemon (ar_fpv_gsd.exe)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $VcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
           cmake -B build-win -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
@@ -148,6 +154,8 @@ jobs:
       - name: Build Tauri Desktop App & Assemble Single-Click Portable .zip
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $Version = node -p "require('./groundstation/app/package.json').version"
           $VcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
           New-Item -ItemType Directory -Force -Path groundstation/app/src-tauri/binaries | Out-Null
@@ -194,7 +202,7 @@ jobs:
 
       - name: Install Homebrew C++20 & MoltenVK Dependencies
         run: |
-          brew install cmake ninja pkg-config eigen nlohmann-json sqlite glfw apriltag glslang molten-vk vulkan-headers vulkan-loader
+          brew install cmake ninja pkg-config eigen nlohmann-json sqlite glfw glslang molten-vk vulkan-headers vulkan-loader
 
       - uses: actions/setup-node@v4
         with:
@@ -206,6 +214,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: groundstation/app/src-tauri -> target
+          cache-on-failure: "true"
 
       - name: Build & Verify macOS arm64 C++20 Daemon (MoltenVK + VideoToolbox)
         run: |

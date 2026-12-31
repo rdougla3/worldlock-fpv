@@ -351,11 +351,16 @@ fn main() {
         .manage(DaemonProcessHandle(Mutex::new(managed)))
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                let state = window.state::<DaemonProcessHandle>();
-                if let Ok(mut guard) = state.0.lock() {
-                    if let Some(proc) = guard.take() {
-                        shutdown_managed_daemon(proc);
-                    }
+                let proc_opt = {
+                    let state = window.state::<DaemonProcessHandle>();
+                    let taken = match state.0.lock() {
+                        Ok(mut guard) => guard.take(),
+                        Err(_) => None,
+                    };
+                    taken
+                };
+                if let Some(proc) = proc_opt {
+                    shutdown_managed_daemon(proc);
                 }
             }
         })
