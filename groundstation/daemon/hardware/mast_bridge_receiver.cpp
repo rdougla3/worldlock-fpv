@@ -83,6 +83,7 @@ bool MastBridgeUdpReceiver::bind_or_rebind(
   if (sock_ == net::kInvalidSocket) {
     return false;
   }
+  net::disable_udp_connreset(sock_);
   if (!net::set_socket_nonblocking(sock_)) {
     net::close_socket(sock_);
     sock_ = net::kInvalidSocket;

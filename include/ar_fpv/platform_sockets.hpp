@@ -123,6 +123,29 @@ inline void apply_socket_nosigpipe(SocketHandle s) noexcept {
 #endif
 }
 
+inline void disable_udp_connreset(SocketHandle s) noexcept {
+  if (s == kInvalidSocket) return;
+#if defined(_WIN32)
+  // Prevent ICMP Port Unreachable from a prior sendto() to an offline peer from
+  // causing subsequent recvfrom() calls on the same UDP socket to fail with WSAECONNRESET.
+  constexpr DWORD kSioUdpConnReset = _WSAIOW(IOC_VENDOR, 12);
+  BOOL new_behavior = FALSE;
+  DWORD bytes_returned = 0;
+  (void)::WSAIoctl(
+      s,
+      kSioUdpConnReset,
+      &new_behavior,
+      sizeof(new_behavior),
+      nullptr,
+      0,
+      &bytes_returned,
+      nullptr,
+      nullptr);
+#else
+  (void)s;
+#endif
+}
+
 inline constexpr int send_no_sigpipe_flags() noexcept {
 #if defined(__linux__) && defined(MSG_NOSIGNAL)
   return MSG_NOSIGNAL;
@@ -167,7 +190,23 @@ inline SSize socket_recvfrom(
     sockaddr* src = nullptr,
     SockLen* src_len = nullptr) noexcept {
 #if defined(_WIN32)
-  return ::recvfrom(s, static_cast<char*>(buf), static_cast<int>(len), 0, src, src_len);
+  while (true) {
+    SockLen local_len = (src_len != nullptr) ? *src_len : 0;
+    const int n = ::recvfrom(
+        s,
+        static_cast<char*>(buf),
+        static_cast<int>(len),
+        0,
+        src,
+        (src_len != nullptr) ? &local_len : nullptr);
+    if (n == SOCKET_ERROR && ::WSAGetLastError() == WSAECONNRESET) {
+      continue;
+    }
+    if (src_len != nullptr) {
+      *src_len = local_len;
+    }
+    return n;
+  }
 #else
   return ::recvfrom(s, buf, len, 0, src, src_len);
 #endif

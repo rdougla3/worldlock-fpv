@@ -82,6 +82,8 @@ bool UdpLinkEmulator::initialize_receiver(const std::string& bind_host, std::uin
     rx_fd_ = net::kInvalidSocket;
     return false;
   }
+  net::disable_udp_connreset(rx_fd_);
+  net::disable_udp_connreset(tx_fd_);
 
   if (!net::set_socket_nonblocking(rx_fd_) || !net::set_socket_nonblocking(tx_fd_)) {
     return false;

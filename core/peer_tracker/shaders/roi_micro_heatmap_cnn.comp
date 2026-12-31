@@ -41,6 +41,11 @@ float sigmoid(float x) {
 }
 
 void main() {
+  // Keep binding = 1 (u_prev_video) live under spirv-opt (-O) so MoltenVK Metal Argument
+  // Buffers always see a concrete 2D texture resource base type for every descriptor binding.
+  if (params.img_flags.x < 0 && textureSize(u_prev_video, 0).x < 0) {
+    return;
+  }
   uint tid = gl_LocalInvocationIndex;
   int rw = params.roi_rect.z;
   int rh = params.roi_rect.w;

@@ -163,6 +163,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path groundstation/app/src-tauri/binaries | Out-Null
           Copy-Item build-win/groundstation/daemon/ar_fpv_gsd.exe `
             groundstation/app/src-tauri/binaries/ar_fpv_gsd-x86_64-pc-windows-msvc.exe -Force
+          $WinDllDir = "groundstation/app/src-tauri/resources/win-dlls"
+          New-Item -ItemType Directory -Force -Path $WinDllDir | Out-Null
+          Get-ChildItem "$VcpkgBin/*.dll" -ErrorAction SilentlyContinue | `
+            ForEach-Object { Copy-Item $_.FullName "$WinDllDir/" -Force }
+          Get-ChildItem "C:/ffmpeg/bin/avcodec*.dll","C:/ffmpeg/bin/avutil*.dll","C:/ffmpeg/bin/swresample*.dll" -ErrorAction SilentlyContinue | `
+            ForEach-Object { Copy-Item $_.FullName "$WinDllDir/" -Force }
 
           Push-Location groundstation/app
           npm ci

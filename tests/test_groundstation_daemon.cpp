@@ -2,12 +2,14 @@
 
 #include "ar_fpv/platform_sockets.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <Eigen/Geometry>
@@ -707,11 +709,17 @@ AR_FPV_TEST(MastBridgeUdpTelemetryHeartbeatAndRtpH265Reassembly) {
   }
   net::close_socket(tx);
 
-  const std::uint64_t now_us = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::microseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-  const std::size_t n_pkts = daemon.mast_bridge().poll_and_dispatch(now_us, &daemon.compositor_pool());
+  std::size_t n_pkts = 0;
+  for (int attempt = 0; attempt < 40 && n_pkts < 14u; ++attempt) {
+    const std::uint64_t now_us = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    n_pkts += daemon.mast_bridge().poll_and_dispatch(now_us, &daemon.compositor_pool());
+    if (n_pkts < 14u) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+  }
   AR_EXPECT_TRUE(n_pkts == 14u);
 
   const auto probe_j = parse_resp(daemon.handle_http_request("GET", "/api/v1/setup/probe", ""));
@@ -780,7 +788,13 @@ AR_FPV_TEST(MastBridgeUdpTelemetryHeartbeatAndRtpH265Reassembly) {
   }
   net::close_socket(rtp_tx);
 
-  const auto rtp_au = rtp_rx.receive_access_unit();
+  std::optional<std::vector<std::uint8_t>> rtp_au;
+  for (int attempt = 0; attempt < 40 && !rtp_au.has_value(); ++attempt) {
+    rtp_au = rtp_rx.receive_access_unit();
+    if (!rtp_au.has_value()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+  }
   AR_EXPECT_TRUE(rtp_au.has_value());
   AuSeqKeyedSeiDemuxer demux(16);
   const std::uint64_t seq = demux.ingest_access_unit(*rtp_au);

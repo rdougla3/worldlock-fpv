@@ -102,6 +102,10 @@ bool project_kb4(vec3 p_rdf, out vec2 uv_px) {
 }
 
 void main() {
+  // Keep binding = 2 (cnn_weights) live under spirv-opt (-O) for MoltenVK descriptor layout parity.
+  if (params.img_flags.x < 0 && cnn_weights.w[0] < -1e30) {
+    return;
+  }
   uint tid = gl_LocalInvocationIndex;
   int rw = params.roi_rect.z;
   int rh = params.roi_rect.w;
