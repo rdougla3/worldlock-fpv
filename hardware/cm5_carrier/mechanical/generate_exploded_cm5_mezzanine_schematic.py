@@ -312,7 +312,7 @@ def build_exploded_cm5_mezzanine():
     svg_path = HERE / "exploded_cm5_mezzanine_schematic.svg"
     png_path = HERE / "exploded_cm5_mezzanine_schematic.png"
     comp = render_exploded_schematic(
-        sheet_title="WORLDLOCK FPV (ar_fpv) — EXPLODED SCHEMATIC 2/3: ORANGE PI CM5 MEZZANINE",
+        sheet_title="WORLDLOCK FPV (ar_fpv) - SCHEMATIC 2/3: ORANGE PI CM5 MEZZANINE",
         sheet_subtitle="iFlight AOS 5 V5.1 Top-Plate Mount • Xunlong Orange Pi CM5 (RK3588S) • opi_cm5_minimal_carrier v0.3 • Ram-Air Armor",
         groups=groups,
         trails=trails,

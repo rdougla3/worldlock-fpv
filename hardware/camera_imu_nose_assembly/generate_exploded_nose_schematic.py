@@ -297,7 +297,7 @@ def build_exploded_nose():
     svg_path = HERE / "exploded_nose_assembly_schematic.svg"
     png_path = HERE / "exploded_nose_assembly_schematic.png"
     comp = render_exploded_schematic(
-        sheet_title="WORLDLOCK FPV (ar_fpv) — EXPLODED SCHEMATIC 1/3: CAMERA-IMU NOSE ASSEMBLY",
+        sheet_title="WORLDLOCK FPV (ar_fpv) - SCHEMATIC 1/3: CAMERA-IMU NOSE ASSEMBLY",
         sheet_subtitle="Monolithic AOS 5 V5.1 +28.0° Hard-Mount • Arducam B0429 (AR0234CS) + LN008 Fisheye • Coaxial ICM-42688-P 1 kHz SPI IMU",
         groups=groups,
         trails=trails,

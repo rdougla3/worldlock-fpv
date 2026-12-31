@@ -422,7 +422,7 @@ def build_exploded_ground_mast():
     svg_path = HERE / "exploded_ground_mast_schematic.svg"
     png_path = HERE / "exploded_ground_mast_schematic.png"
     comp = render_exploded_schematic(
-        sheet_title="WORLDLOCK FPV (ar_fpv) — EXPLODED SCHEMATIC 3/3: UNIFIED GROUND & RTK MAST",
+        sheet_title="WORLDLOCK FPV (ar_fpv) - SCHEMATIC 3/3: UNIFIED GROUND & RTK MAST",
         sheet_subtitle="Bosch BT160 + GNSS Pole • Passive Rotary Collar • 2× ALFA Drone36 + 4× AXII 2 LHCP Array • Quick-Release Hub & F9P Base",
         groups=groups,
         trails=trails,
