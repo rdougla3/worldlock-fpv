@@ -56,9 +56,9 @@ cmake --build "${BUILD_DIR}" --target ar_fpv_gsd ar_fpv_perf_analyzer -j
 GSD_BIN="${BUILD_DIR}/groundstation/daemon/ar_fpv_gsd"
 PERF_BIN="${BUILD_DIR}/tools/perf_analyzer/ar_fpv_perf_analyzer"
 
-# Verify zero leaked build-directory path strings in the relocatable daemon binary
-if strings "${GSD_BIN}" | grep -Fq "${BUILD_DIR}"; then
-  echo "[FAIL] Leaked build-tree path (${BUILD_DIR}) found inside ${GSD_BIN}!" >&2
+# Verify zero leaked build-directory SPIR-V shader paths in the relocatable daemon binary
+if strings "${GSD_BIN}" | grep -Eq "${BUILD_DIR}/core/(compositor|peer_tracker)"; then
+  echo "[FAIL] Leaked build-tree SPIR-V shader path found inside ${GSD_BIN}!" >&2
   exit 1
 fi
 

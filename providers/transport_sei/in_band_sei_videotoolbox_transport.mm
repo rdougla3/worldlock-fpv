@@ -208,33 +208,35 @@ struct InBandSeiVideoToolboxTransport::Impl {
       return false;
     }
 
-    NSDictionary* pix_attrs = @{
-      (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
-      (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
-      (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
-    };
-    NSDictionary* dec_spec = @{
-      (__bridge NSString*)
-      kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder : @YES,
-    };
+    @autoreleasepool {
+      NSDictionary* pix_attrs = @{
+        (NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelBufferPixelFormatType_32BGRA),
+        (NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
+        (NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+      };
+      NSDictionary* dec_spec = @{
+        (NSString*)
+        kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder : @YES,
+      };
 
-    VTDecompressionOutputCallbackRecord cb{};
-    cb.decompressionOutputCallback = &Impl::on_vt_decoded_frame;
-    cb.decompressionOutputRefCon = this;
+      VTDecompressionOutputCallbackRecord cb{};
+      cb.decompressionOutputCallback = &Impl::on_vt_decoded_frame;
+      cb.decompressionOutputRefCon = this;
 
-    const OSStatus sess_st = VTDecompressionSessionCreate(
-        kCFAllocatorDefault,
-        fmt_desc,
-        (__bridge CFDictionaryRef)dec_spec,
-        (__bridge CFDictionaryRef)pix_attrs,
-        &cb,
-        &vt_session);
-    if (sess_st != noErr || vt_session == nullptr) {
-      return false;
+      const OSStatus sess_st = VTDecompressionSessionCreate(
+          kCFAllocatorDefault,
+          fmt_desc,
+          (CFDictionaryRef)dec_spec,
+          (CFDictionaryRef)pix_attrs,
+          &cb,
+          &vt_session);
+      if (sess_st != noErr || vt_session == nullptr) {
+        return false;
+      }
+      VTSessionSetProperty(vt_session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+      params_dirty = false;
+      return true;
     }
-    VTSessionSetProperty(vt_session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
-    params_dirty = false;
-    return true;
   }
 
   bool import_zero_copy_metal_bgra(CVImageBufferRef img_buf, GpuImageHandle& out_handle) {

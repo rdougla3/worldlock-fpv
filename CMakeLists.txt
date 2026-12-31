@@ -22,6 +22,12 @@ if(MSVC)
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
 else()
   add_compile_options(-Wall -Wextra -Wpedantic)
+  if(AR_FPV_PORTABLE_RELEASE)
+    add_compile_options(
+      "-ffile-prefix-map=${CMAKE_BINARY_DIR}=."
+      "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+    )
+  endif()
 endif()
 
 include(FetchContent)

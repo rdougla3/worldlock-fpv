@@ -20,9 +20,6 @@ endif()
 
 if(APPLE AND AR_FPV_ENABLE_VULKAN)
   enable_language(OBJCXX)
-  set_source_files_properties(in_band_sei_videotoolbox_transport.mm PROPERTIES
-    COMPILE_OPTIONS "-fobjc-arc"
-  )
   list(APPEND AR_FPV_TRANSPORT_SOURCES in_band_sei_videotoolbox_transport.mm)
 endif()
 

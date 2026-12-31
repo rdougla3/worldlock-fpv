@@ -91,7 +91,7 @@ jobs:
 
   windows-x64:
     name: Windows 11 x64 (Portable .zip + NSIS Setup)
-    runs-on: windows-2022
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -100,19 +100,20 @@ jobs:
       - name: Install LunarG Vulkan SDK (Headers, Loader & glslc)
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
-          version: 1.3.290.0
+          version: latest
           cache: true
 
       - name: Install vcpkg C++20 Dependencies & Prebuilt FFmpeg Vulkan Libraries
         shell: pwsh
         run: |
-          $env:VCPKG_DEFAULT_TRIPLET = "x64-windows"
-          vcpkg install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3
+          $VcpkgExe = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
+          & $VcpkgExe install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3 --triplet x64-windows
 
           $FfmpegZip = "$env:RUNNER_TEMP\ffmpeg-win64.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-shared-7.1.zip" -OutFile $FfmpegZip
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip" -OutFile $FfmpegZip
           Expand-Archive -Path $FfmpegZip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-extract" -Force
           $ExtractedDir = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-extract" -Directory | Select-Object -First 1
+          if (Test-Path "C:\ffmpeg") { Remove-Item "C:\ffmpeg" -Recurse -Force }
           Move-Item $ExtractedDir.FullName "C:\ffmpeg" -Force
 
       - uses: actions/setup-node@v4
@@ -129,6 +130,7 @@ jobs:
       - name: Build & Verify Windows C++20 Groundstation Daemon (ar_fpv_gsd.exe)
         shell: pwsh
         run: |
+          $VcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
           cmake -B build-win -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
@@ -138,7 +140,7 @@ jobs:
             -DAR_FPV_BUILD_TESTS=ON
           cmake --build build-win --target ar_fpv_gsd ar_fpv_perf_analyzer test_sei_codec test_pose_spline test_groundstation_daemon -j
           Remove-Item -Path build-win -Include *.spv -Recurse -Force -ErrorAction SilentlyContinue
-          $env:PATH = "C:\ffmpeg\bin;$env:PATH"
+          $env:PATH = "C:\ffmpeg\bin;$VcpkgBin;$env:PATH"
           .\build-win\tests\test_sei_codec.exe
           .\build-win\tests\test_pose_spline.exe
           .\build-win\tests\test_groundstation_daemon.exe
@@ -147,6 +149,7 @@ jobs:
         shell: pwsh
         run: |
           $Version = node -p "require('./groundstation/app/package.json').version"
+          $VcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
           New-Item -ItemType Directory -Force -Path groundstation/app/src-tauri/binaries | Out-Null
           Copy-Item build-win/groundstation/daemon/ar_fpv_gsd.exe `
             groundstation/app/src-tauri/binaries/ar_fpv_gsd-x86_64-pc-windows-msvc.exe -Force
@@ -164,6 +167,8 @@ jobs:
           Copy-Item "build-win/groundstation/daemon/ar_fpv_gsd.exe" "$StageRoot/bin/ar_fpv_gsd.exe" -Force
           Copy-Item "build-win/tools/perf_analyzer/ar_fpv_perf_analyzer.exe" "$StageRoot/bin/ar_fpv_perf_analyzer.exe" -Force
           Get-ChildItem "build-win/groundstation/daemon/*.dll" -ErrorAction SilentlyContinue | `
+            ForEach-Object { Copy-Item $_.FullName "$StageRoot/bin/" -Force }
+          Get-ChildItem "$VcpkgBin/*.dll" -ErrorAction SilentlyContinue | `
             ForEach-Object { Copy-Item $_.FullName "$StageRoot/bin/" -Force }
           Get-ChildItem "C:/ffmpeg/bin/avcodec*.dll","C:/ffmpeg/bin/avutil*.dll","C:/ffmpeg/bin/swresample*.dll" -ErrorAction SilentlyContinue | `
             ForEach-Object { Copy-Item $_.FullName "$StageRoot/bin/" -Force }
@@ -183,7 +188,7 @@ jobs:
 
   macos-arm64:
     name: macOS Apple Silicon (.dmg + Portable .app.zip)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -267,8 +272,10 @@ jobs:
           mkdir -p dist/releases
           ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" \
             "dist/releases/WorldLock-Groundstation-${VERSION}-macos-arm64.app.zip"
-          find "${TAURI_DIR}/target/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -exec \
-            cp -f {} "dist/releases/WorldLock-Groundstation-${VERSION}-macos-arm64.dmg" \;
+          hdiutil create -volname "WorldLock Groundstation" \
+            -srcfolder "${APP_BUNDLE}" \
+            -ov -format UDZO \
+            "dist/releases/WorldLock-Groundstation-${VERSION}-macos-arm64.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
