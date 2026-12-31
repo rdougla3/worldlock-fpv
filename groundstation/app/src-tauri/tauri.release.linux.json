@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb"],
+    "externalBin": ["binaries/ar_fpv_gsd"],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libvulkan1",
+          "libdrm2",
+          "libsqlite3-0",
+          "libwebkit2gtk-4.1-0"
+        ],
+        "files": {
+          "/lib/udev/rules.d/99-worldlock-fpv.rules": "../../packaging/linux/99-worldlock-fpv.rules"
+        },
+        "postInstallScript": "../../packaging/linux/deb_postinst.sh"
+      }
+    }
+  }
+}

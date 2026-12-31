@@ -12,6 +12,8 @@
 #include <linux/input.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#elif defined(AR_FPV_HAS_GLFW_HID)
+#include <GLFW/glfw3.h>
 #endif
 
 namespace ar_fpv {
@@ -128,6 +130,30 @@ std::vector<DiscoveredHidJoystick> ElrsHidController::enumerate_hid_joysticks() 
               }
               return a.evdev_path < b.evdev_path;
             });
+#elif defined(AR_FPV_HAS_GLFW_HID)
+  if (glfwInit() == GLFW_TRUE) {
+    glfwPollEvents();
+    for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST; ++jid) {
+      if (glfwJoystickPresent(jid) != GLFW_TRUE) continue;
+      int axes_cnt = 0;
+      (void)glfwGetJoystickAxes(jid, &axes_cnt);
+      if (axes_cnt < 4) continue;
+      const char* raw_name = glfwGetJoystickName(jid);
+      DiscoveredHidJoystick info{};
+      info.evdev_path = "hid:joy" + std::to_string(jid);
+      info.device_name = (raw_name != nullptr) ? raw_name : "USB HID Controller";
+      info.num_abs_axes = axes_cnt;
+      info.matches_elrs_edgetx = is_elrs_or_edgetx_name(info.device_name);
+      out.push_back(std::move(info));
+    }
+    std::sort(out.begin(), out.end(),
+              [](const DiscoveredHidJoystick& a, const DiscoveredHidJoystick& b) {
+                if (a.matches_elrs_edgetx != b.matches_elrs_edgetx) {
+                  return a.matches_elrs_edgetx > b.matches_elrs_edgetx;
+                }
+                return a.evdev_path < b.evdev_path;
+              });
+  }
 #endif
   return out;
 }
@@ -259,9 +285,34 @@ bool ElrsHidController::open_device(std::string* out_status) {
     *out_status = "Opened ExpressLRS/HID controller '" + device_name_ + "' at " + device_path_;
   }
   return true;
+#elif defined(AR_FPV_HAS_GLFW_HID)
+  const auto devs = enumerate_hid_joysticks();
+  if (devs.empty()) {
+    if (out_status) {
+      *out_status = "No 4+ axis USB HID ExpressLRS/EdgeTX joystick detected";
+    }
+    return false;
+  }
+  const DiscoveredHidJoystick* chosen = &devs.front();
+  for (const auto& d : devs) {
+    if (!cfg_.preferred_evdev_path.empty() && d.evdev_path == cfg_.preferred_evdev_path) {
+      chosen = &d;
+      break;
+    }
+  }
+  if (chosen->evdev_path.rfind("hid:joy", 0) == 0) {
+    glfw_joy_id_ = std::atoi(chosen->evdev_path.substr(7).c_str());
+    device_path_ = chosen->evdev_path;
+    device_name_ = chosen->device_name;
+    if (out_status) {
+      *out_status = "Opened USB HID controller '" + device_name_ + "' (" + device_path_ + ")";
+    }
+    return true;
+  }
+  return false;
 #else
   if (out_status) {
-    *out_status = "Linux evdev not supported on this OS";
+    *out_status = "USB HID joystick driver not enabled in this build";
   }
   return false;
 #endif
@@ -274,6 +325,7 @@ void ElrsHidController::close_device() noexcept {
     fd_ = -1;
   }
 #endif
+  glfw_joy_id_ = -1;
   device_path_.clear();
   device_name_.clear();
 }
@@ -298,6 +350,19 @@ ElrsStickState ElrsHidController::poll_latest(std::uint64_t t_host_us) noexcept 
         }
       } else if (ev.type == EV_KEY && ev.code == BTN_TRIGGER && ev.value == 1) {
         btn_arm_latched_ = !btn_arm_latched_;
+      }
+    }
+  }
+#elif defined(AR_FPV_HAS_GLFW_HID)
+  if (glfw_joy_id_ >= 0 && glfwJoystickPresent(glfw_joy_id_) == GLFW_TRUE) {
+    glfwPollEvents();
+    int axes_cnt = 0;
+    const float* axes = glfwGetJoystickAxes(glfw_joy_id_, &axes_cnt);
+    if (axes != nullptr) {
+      const int n = std::min(axes_cnt, 8);
+      for (int i = 0; i < n; ++i) {
+        raw_channels_norm_[static_cast<std::size_t>(i)] =
+            std::clamp(static_cast<double>(axes[i]), -1.0, +1.0);
       }
     }
   }

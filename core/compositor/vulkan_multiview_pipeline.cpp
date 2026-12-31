@@ -14,6 +14,10 @@
 #include "ar_compositor_engine.hpp"
 #include "kannala_brandt.hpp"
 
+#if defined(AR_FPV_HAS_EMBEDDED_COMP_SPV)
+#include "embedded_compositor_shaders.hpp"
+#endif
+
 namespace ar_fpv {
 namespace {
 
@@ -71,6 +75,8 @@ struct VulkanMultiviewPipeline::Impl {
   int qf_dec = -1;
   bool has_h265_decode = false;
   bool has_swapchain = false;
+  bool has_full_screen_exclusive = false;
+  bool has_metal_objects = false;
   std::vector<const char*> enabled_exts;
 
   mutable std::mutex queue_mutex;
@@ -303,15 +309,27 @@ struct VulkanMultiviewPipeline::Impl {
     }
   }
 
-  VkShaderModule create_shader(const std::string& path) const {
-    const auto words = read_spv_file(path);
-    if (words.empty()) {
+  VkShaderModule create_shader(const std::string& spv_dir, std::string_view spv_filename) const {
+    std::vector<std::uint32_t> disk_words;
+    std::span<const std::uint32_t> code_span{};
+    if (!spv_dir.empty()) {
+      disk_words = read_spv_file(spv_dir + "/" + std::string(spv_filename));
+      if (!disk_words.empty()) {
+        code_span = disk_words;
+      }
+    }
+#if defined(AR_FPV_HAS_EMBEDDED_COMP_SPV)
+    if (code_span.empty()) {
+      code_span = embedded_spv::lookup_compositor_shader_spv(spv_filename);
+    }
+#endif
+    if (code_span.empty()) {
       return VK_NULL_HANDLE;
     }
     VkShaderModuleCreateInfo smci{};
     smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    smci.codeSize = words.size() * sizeof(std::uint32_t);
-    smci.pCode = words.data();
+    smci.codeSize = code_span.size() * sizeof(std::uint32_t);
+    smci.pCode = code_span.data();
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &smci, nullptr, &mod) != VK_SUCCESS) {
       return VK_NULL_HANDLE;
@@ -509,6 +527,8 @@ SharedVulkanVideoDevice VulkanMultiviewPipeline::shared_video_device() const {
   out.qf_video_decode = impl_->qf_dec;
   out.has_h265_decode = impl_->has_h265_decode;
   out.has_swapchain = impl_->has_swapchain;
+  out.has_full_screen_exclusive = impl_->has_full_screen_exclusive;
+  out.has_metal_objects = impl_->has_metal_objects;
   out.enabled_dev_extensions = impl_->enabled_exts;
   return out;
 }
@@ -534,13 +554,17 @@ bool VulkanMultiviewPipeline::initialize(
   impl_->intr = intr;
   impl_->pyr = pyr_cfg;
 
+  std::uint32_t loader_api_ver = VK_API_VERSION_1_2;
+  vkEnumerateInstanceVersion(&loader_api_ver);
+
   VkApplicationInfo app{};
   app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
   app.pApplicationName = "ar_fpv_compositor";
-  app.apiVersion = VK_API_VERSION_1_3;
+  app.apiVersion =
+      (loader_api_ver >= VK_API_VERSION_1_3) ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
 
-  // Enable available window-system surface extensions so WindowedSwapchainPresenter & DrmLeasePresenter
-  // can attach directly onto this VkInstance without creating a second GPU context.
+  // Enable available window-system & portability extensions across Linux (X11/Wayland/DRM),
+  // Windows (Win32 + FullScreenExclusive), and macOS (Metal/MoltenVK portability).
   std::uint32_t inst_ext_cnt = 0;
   vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_cnt, nullptr);
   std::vector<VkExtensionProperties> avail_inst_exts(inst_ext_cnt);
@@ -552,10 +576,20 @@ bool VulkanMultiviewPipeline::initialize(
                        });
   };
   std::vector<const char*> inst_exts;
-  for (const char* cand : {"VK_KHR_surface", "VK_KHR_xcb_surface", "VK_KHR_xlib_surface",
-                           "VK_KHR_wayland_surface", "VK_KHR_display",
-                           "VK_EXT_direct_mode_display", "VK_EXT_acquire_drm_display",
-                           "VK_EXT_acquire_xlib_display"}) {
+  for (const char* cand : {"VK_KHR_surface",
+                           "VK_KHR_xcb_surface",
+                           "VK_KHR_xlib_surface",
+                           "VK_KHR_wayland_surface",
+                           "VK_KHR_win32_surface",
+                           "VK_EXT_metal_surface",
+                           "VK_MVK_macos_surface",
+                           "VK_KHR_get_surface_capabilities2",
+                           "VK_KHR_get_physical_device_properties2",
+                           "VK_KHR_display",
+                           "VK_EXT_direct_mode_display",
+                           "VK_EXT_acquire_drm_display",
+                           "VK_EXT_acquire_xlib_display",
+                           "VK_KHR_portability_enumeration"}) {
     if (has_inst_ext(cand)) {
       inst_exts.push_back(cand);
     }
@@ -563,6 +597,13 @@ bool VulkanMultiviewPipeline::initialize(
 
   VkInstanceCreateInfo ici{};
   ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  if (has_inst_ext("VK_KHR_portability_enumeration")) {
+#if defined(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR)
+    ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#else
+    ici.flags |= 0x00000001u;
+#endif
+  }
   ici.pApplicationInfo = &app;
   ici.enabledExtensionCount = static_cast<std::uint32_t>(inst_exts.size());
   ici.ppEnabledExtensionNames = inst_exts.data();
@@ -650,9 +691,26 @@ bool VulkanMultiviewPipeline::initialize(
   if (has_ext(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
     impl_->enabled_exts.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
   }
+  if (has_ext("VK_KHR_external_memory_win32")) {
+    impl_->enabled_exts.push_back("VK_KHR_external_memory_win32");
+  }
+  if (has_ext("VK_KHR_external_semaphore_win32")) {
+    impl_->enabled_exts.push_back("VK_KHR_external_semaphore_win32");
+  }
   if (has_ext(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
     impl_->enabled_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     impl_->has_swapchain = true;
+  }
+  if (has_ext("VK_KHR_portability_subset")) {
+    impl_->enabled_exts.push_back("VK_KHR_portability_subset");
+  }
+  if (has_ext("VK_EXT_full_screen_exclusive")) {
+    impl_->enabled_exts.push_back("VK_EXT_full_screen_exclusive");
+    impl_->has_full_screen_exclusive = true;
+  }
+  if (has_ext("VK_EXT_metal_objects")) {
+    impl_->enabled_exts.push_back("VK_EXT_metal_objects");
+    impl_->has_metal_objects = true;
   }
 
   std::vector<int> unique_qfs;
@@ -672,20 +730,37 @@ bool VulkanMultiviewPipeline::initialize(
     qcis.push_back(dqci);
   }
 
+  VkPhysicalDeviceProperties dev_props{};
+  vkGetPhysicalDeviceProperties(impl_->phys, &dev_props);
+  const bool dev_supports_1_3 = (dev_props.apiVersion >= VK_API_VERSION_1_3);
+
+  VkPhysicalDeviceVulkan13Features supp_v13{};
+  supp_v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+  VkPhysicalDeviceVulkan12Features supp_v12{};
+  supp_v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+  supp_v12.pNext = dev_supports_1_3 ? &supp_v13 : nullptr;
+  VkPhysicalDeviceVulkan11Features supp_v11{};
+  supp_v11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+  supp_v11.pNext = &supp_v12;
+  VkPhysicalDeviceFeatures2 supp_f2{};
+  supp_f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+  supp_f2.pNext = &supp_v11;
+  vkGetPhysicalDeviceFeatures2(impl_->phys, &supp_f2);
+
   VkPhysicalDeviceVulkan13Features v13{};
   v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-  v13.synchronization2 = VK_TRUE;
+  v13.synchronization2 = (dev_supports_1_3 && supp_v13.synchronization2) ? VK_TRUE : VK_FALSE;
 
   VkPhysicalDeviceVulkan12Features v12{};
   v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-  v12.pNext = &v13;
-  v12.timelineSemaphore = VK_TRUE;
+  v12.pNext = (dev_supports_1_3 && supp_v13.synchronization2) ? &v13 : nullptr;
+  v12.timelineSemaphore = supp_v12.timelineSemaphore;
 
   VkPhysicalDeviceVulkan11Features v11{};
   v11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
   v11.pNext = &v12;
-  v11.multiview = VK_TRUE;
-  v11.samplerYcbcrConversion = VK_TRUE;
+  v11.multiview = supp_v11.multiview;
+  v11.samplerYcbcrConversion = supp_v11.samplerYcbcrConversion;
 
   VkPhysicalDeviceFeatures2 f2{};
   f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -1223,10 +1298,10 @@ bool VulkanMultiviewPipeline::initialize(
       return false;
     }
 
-    VkShaderModule mv_vs = impl_->create_shader(spv_dir + "/multiview_depth_ar.vert.spv");
-    VkShaderModule mv_fs = impl_->create_shader(spv_dir + "/multiview_depth_ar.frag.spv");
-    VkShaderModule cp_vs = impl_->create_shader(spv_dir + "/fullscreen_ray_lut.vert.spv");
-    VkShaderModule cp_fs = impl_->create_shader(spv_dir + "/fullscreen_ray_lut.frag.spv");
+    VkShaderModule mv_vs = impl_->create_shader(spv_dir, "multiview_depth_ar.vert.spv");
+    VkShaderModule mv_fs = impl_->create_shader(spv_dir, "multiview_depth_ar.frag.spv");
+    VkShaderModule cp_vs = impl_->create_shader(spv_dir, "fullscreen_ray_lut.vert.spv");
+    VkShaderModule cp_fs = impl_->create_shader(spv_dir, "fullscreen_ray_lut.frag.spv");
     if (!mv_vs || !mv_fs || !cp_vs || !cp_fs) {
       return false;
     }

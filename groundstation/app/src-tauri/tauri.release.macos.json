@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "externalBin": ["binaries/ar_fpv_gsd"],
+    "icon": [
+      "icons/128x128.png",
+      "icons/icon.icns"
+    ],
+    "resources": {
+      "resources/vulkan/icd.d/*": "vulkan/icd.d/",
+      "resources/vulkan/lib/*": "vulkan/lib/"
+    }
+  }
+}

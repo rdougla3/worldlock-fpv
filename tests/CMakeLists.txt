@@ -19,7 +19,9 @@ target_link_libraries(test_pose_spline PRIVATE
 )
 add_test(NAME test_pose_spline COMMAND test_pose_spline)
 
-add_test(NAME milestone1_replay_benchmark COMMAND ar_fpv_replay_runner)
+if(NOT AR_FPV_GSS_RELEASE_ONLY)
+  add_test(NAME milestone1_replay_benchmark COMMAND ar_fpv_replay_runner)
+endif()
 
 if(AR_FPV_ENABLE_VULKAN)
   add_executable(test_vulkan_multiview_gpu test_vulkan_multiview_gpu.cpp)
@@ -42,7 +44,7 @@ if(AR_FPV_ENABLE_VULKAN)
   )
   add_test(NAME test_peer_drone_roi_and_trails COMMAND test_peer_drone_roi_and_trails)
 
-  if(FFMPEG_FOUND)
+  if(NOT AR_FPV_GSS_RELEASE_ONLY AND FFMPEG_FOUND)
     add_executable(test_milestone2_nvenc_vulkan_loopback test_milestone2_nvenc_vulkan_loopback.cpp)
     target_link_libraries(test_milestone2_nvenc_vulkan_loopback PRIVATE
       ar_fpv_interfaces
@@ -72,16 +74,18 @@ if(AR_FPV_ENABLE_VULKAN)
     add_test(NAME test_milestone3_pad_and_injector COMMAND test_milestone3_pad_and_injector)
   endif()
 
-  add_executable(test_milestone4_drm_elrs_and_tiers test_milestone4_drm_elrs_and_tiers.cpp)
-  target_link_libraries(test_milestone4_drm_elrs_and_tiers PRIVATE
-    ar_fpv_interfaces
-    ar_fpv_camera_models
-    ar_fpv_compositor
-    ar_fpv_presenter_drm
-    ar_fpv_elrs_controller
-    ar_fpv_tier_benchmark
-  )
-  add_test(NAME test_milestone4_drm_elrs_and_tiers COMMAND test_milestone4_drm_elrs_and_tiers)
+  if(NOT AR_FPV_GSS_RELEASE_ONLY)
+    add_executable(test_milestone4_drm_elrs_and_tiers test_milestone4_drm_elrs_and_tiers.cpp)
+    target_link_libraries(test_milestone4_drm_elrs_and_tiers PRIVATE
+      ar_fpv_interfaces
+      ar_fpv_camera_models
+      ar_fpv_compositor
+      ar_fpv_presenter_drm
+      ar_fpv_elrs_controller
+      ar_fpv_tier_benchmark
+    )
+    add_test(NAME test_milestone4_drm_elrs_and_tiers COMMAND test_milestone4_drm_elrs_and_tiers)
+  endif()
 endif()
 
 if(TARGET ar_fpv_perf_analyzer_lib)
@@ -92,7 +96,7 @@ if(TARGET ar_fpv_perf_analyzer_lib)
   )
   add_test(NAME test_milestone5_perf_analyzer COMMAND test_milestone5_perf_analyzer)
 
-  if(AR_FPV_ENABLE_VULKAN AND FFMPEG_FOUND)
+  if(NOT AR_FPV_GSS_RELEASE_ONLY AND AR_FPV_ENABLE_VULKAN AND FFMPEG_FOUND)
     add_executable(test_milestone5_hardening_audit_gaps test_milestone5_hardening_audit_gaps.cpp)
     target_compile_definitions(test_milestone5_hardening_audit_gaps PRIVATE
       AR_FPV_SOURCE_DIR="${CMAKE_SOURCE_DIR}"

@@ -10,7 +10,12 @@ import {
   ArrowRight,
   Gamepad2,
 } from 'lucide-react';
-import type { BackendMode, StationReadiness, StationSettings } from '../types/groundstation';
+import type {
+  BackendMode,
+  StationReadiness,
+  StationSettings,
+  WfbTransportMode,
+} from '../types/groundstation';
 import { gsdApi } from '../lib/api';
 
 interface StationSetupViewProps {
@@ -52,6 +57,37 @@ export const StationSetupView: React.FC<StationSetupViewProps> = ({
       await gsdApi.saveSettings({
         ...settings,
         wfb_config: { ...settings.wfb_config, channel_5ghz: ch },
+      });
+      await onRefresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateWfbTransportMode = async (transport_mode: WfbTransportMode) => {
+    setSaving(true);
+    try {
+      await gsdApi.saveSettings({
+        ...settings,
+        wfb_config: { ...settings.wfb_config, transport_mode },
+      });
+      await onRefresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateMastPorts = async (videoPort: number, telemPort: number, controlEp: string) => {
+    setSaving(true);
+    try {
+      await gsdApi.saveSettings({
+        ...settings,
+        wfb_config: {
+          ...settings.wfb_config,
+          mast_video_udp_port: videoPort,
+          mast_telemetry_udp_port: telemPort,
+          mast_control_endpoint: controlEp,
+        },
       });
       await onRefresh();
     } finally {
@@ -131,7 +167,11 @@ export const StationSetupView: React.FC<StationSetupViewProps> = ({
             </h3>
             <span className={`pill ${readiness.wfb_rf_audit.ready ? 'pill-ok' : 'pill-warn'}`}>
               {readiness.wfb_rf_audit.ready ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}
-              {readiness.wfb_rf_audit.ready ? 'LINK READY' : 'NO MONITOR NIC'}
+              {readiness.wfb_rf_audit.ready
+                ? readiness.wfb_rf_audit.mast_bridge?.heartbeat_fresh
+                  ? 'MAST LINK LIVE'
+                  : 'LINK READY'
+                : 'NO MONITOR NIC'}
             </span>
           </div>
           <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 0 }}>
@@ -141,6 +181,22 @@ export const StationSetupView: React.FC<StationSetupViewProps> = ({
             </span>{' '}
             (&lt; 5 ms block completion)
           </p>
+          <div className="field">
+            <label htmlFor="wfb-transport-mode">RF Ingestion Topology</label>
+            <select
+              id="wfb-transport-mode"
+              data-testid="wfb-transport-select"
+              value={settings.wfb_config.transport_mode ?? 'usb_wfb_direct'}
+              onChange={(e) => updateWfbTransportMode(e.target.value as WfbTransportMode)}
+            >
+              <option value="usb_wfb_direct">
+                Direct Host USB WFB-ng (Linux 802.11 Monitor Mode)
+              </option>
+              <option value="mast_bridge_udp">
+                Ethernet / USB-C Ground-Mast Bridge (Cross-Platform UDP)
+              </option>
+            </select>
+          </div>
           <div className="field">
             <label htmlFor="wfb-channel">UNII-3 5.8 GHz Channel (DFS-Free)</label>
             <select
@@ -155,13 +211,67 @@ export const StationSetupView: React.FC<StationSetupViewProps> = ({
               <option value={165}>Channel 165 (5825 MHz)</option>
             </select>
           </div>
+          {(settings.wfb_config.transport_mode ?? 'usb_wfb_direct') === 'mast_bridge_udp' ? (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.4fr', gap: '0.5rem', marginBottom: '0.45rem' }}>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="mast-vid-port">Video UDP</label>
+                <input
+                  id="mast-vid-port"
+                  type="number"
+                  defaultValue={settings.wfb_config.mast_video_udp_port ?? 5600}
+                  onBlur={(e) =>
+                    updateMastPorts(
+                      Number(e.target.value),
+                      settings.wfb_config.mast_telemetry_udp_port ?? 5602,
+                      settings.wfb_config.mast_control_endpoint ?? '192.168.144.1:5601'
+                    )
+                  }
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="mast-telem-port">1PPS UDP</label>
+                <input
+                  id="mast-telem-port"
+                  type="number"
+                  defaultValue={settings.wfb_config.mast_telemetry_udp_port ?? 5602}
+                  onBlur={(e) =>
+                    updateMastPorts(
+                      settings.wfb_config.mast_video_udp_port ?? 5600,
+                      Number(e.target.value),
+                      settings.wfb_config.mast_control_endpoint ?? '192.168.144.1:5601'
+                    )
+                  }
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="mast-ctrl-ep">Mast Control</label>
+                <input
+                  id="mast-ctrl-ep"
+                  type="text"
+                  defaultValue={settings.wfb_config.mast_control_endpoint ?? '192.168.144.1:5601'}
+                  onBlur={(e) =>
+                    updateMastPorts(
+                      settings.wfb_config.mast_video_udp_port ?? 5600,
+                      settings.wfb_config.mast_telemetry_udp_port ?? 5602,
+                      e.target.value
+                    )
+                  }
+                />
+              </div>
+            </div>
+          ) : null}
           <div style={{ fontSize: '0.77rem', color: 'var(--text-muted)' }}>
-            Detected Wireless Interfaces:{' '}
-            {readiness.wfb_rf_audit.detected_wireless_nics.length === 0
-              ? 'None (using loopback/UDP transport in SITL)'
-              : readiness.wfb_rf_audit.detected_wireless_nics
-                  .map((n) => `${n.interface} (${n.driver})`)
-                  .join(', ')}
+            {(settings.wfb_config.transport_mode ?? 'usb_wfb_direct') === 'mast_bridge_udp'
+              ? readiness.wfb_rf_audit.mast_bridge?.heartbeat_fresh
+                ? `Mast Node ${readiness.wfb_rf_audit.mast_bridge.mast_node_id} active (RSSI ${readiness.wfb_rf_audit.mast_bridge.rssi_dbm} dBm, ${readiness.wfb_rf_audit.mast_bridge.peer_poses_received} 1PPS poses)`
+                : `Listening on UDP :${readiness.wfb_rf_audit.mast_bridge?.video_udp_port ?? 5600} (video) & :${readiness.wfb_rf_audit.mast_bridge?.telemetry_udp_port ?? 5602} (1PPS/status)`
+              : `Detected Wireless Interfaces: ${
+                  readiness.wfb_rf_audit.detected_wireless_nics.length === 0
+                    ? 'None (using loopback/UDP transport in SITL)'
+                    : readiness.wfb_rf_audit.detected_wireless_nics
+                        .map((n) => `${n.interface} (${n.driver})`)
+                        .join(', ')
+                }`}
           </div>
         </section>
 
@@ -235,27 +345,27 @@ export const StationSetupView: React.FC<StationSetupViewProps> = ({
           </div>
         </section>
 
-        {/* 3. Direct DRM / KMS Goggle Scanout */}
+        {/* 3. Direct 90/120 Hz Goggle Scanout */}
         <section className="panel">
           <div className="panel-header">
             <h3 className="panel-title">
-              <Monitor size={18} color="var(--accent-cyan)" /> Direct DRM/KMS 90/120 Hz Goggle Scanout
+              <Monitor size={18} color="var(--accent-cyan)" /> Low-Latency 90/120 Hz Goggle Scanout
             </h3>
             <span className="pill pill-cyan">
               {readiness.drm_goggle_audit.async_page_flip_supported
-                ? 'ASYNC FLIP SUPPORTED'
-                : 'WINDOWED SWAPCHAIN'}
+                ? 'DIRECT ASYNC FLIP'
+                : 'IMMEDIATE SWAPCHAIN'}
             </span>
           </div>
           <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 0 }}>
-            GPU Card: <span className="mono">{readiness.drm_goggle_audit.dri_card_path}</span> |
-            Preferred Lease Connector:{' '}
+            Backend: <span className="mono">{readiness.drm_goggle_audit.presenter_backend ?? readiness.drm_goggle_audit.dri_card_path}</span> |
+            Preferred Output:{' '}
             <span className="mono">{readiness.drm_goggle_audit.preferred_connector}</span>
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.79rem' }}>
             {readiness.drm_goggle_audit.connectors.length === 0 ? (
               <span style={{ color: 'var(--text-muted)' }}>
-                No external DRM connectors enumerated — Spectator immediate-mode Vulkan preview active.
+                No external goggle outputs enumerated — Spectator immediate-mode Vulkan preview active.
               </span>
             ) : (
               readiness.drm_goggle_audit.connectors.map((c) => (
@@ -303,7 +413,7 @@ export const StationSetupView: React.FC<StationSetupViewProps> = ({
           </p>
           <div style={{ marginTop: '0.65rem', paddingTop: '0.65rem', borderTop: '1px solid var(--border-subtle)', fontSize: '0.8rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600, marginBottom: '0.3rem' }}>
-              <Gamepad2 size={15} color="var(--accent-cyan)" /> Attached Linux USB HID ExpressLRS Handsets:
+              <Gamepad2 size={15} color="var(--accent-cyan)" /> Attached USB HID ExpressLRS Handsets:
             </div>
             {readiness.usb_hid_radios.length === 0 ? (
               <span style={{ color: 'var(--text-muted)' }}>

@@ -58,10 +58,35 @@ if(AR_FPV_ENABLE_VULKAN)
   endforeach()
 
   if(AR_FPV_PEER_SPV_OUTPUTS)
-    add_custom_target(ar_fpv_peer_shaders ALL DEPENDS ${AR_FPV_PEER_SPV_OUTPUTS})
-    add_dependencies(ar_fpv_peer_tracker ar_fpv_peer_shaders)
-    target_compile_definitions(ar_fpv_peer_tracker PUBLIC
-      AR_FPV_PEER_SHADER_SPV_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    set(AR_FPV_EMBEDDED_PEER_HPP "${CMAKE_CURRENT_BINARY_DIR}/embedded_peer_roi_shaders.hpp")
+    set(AR_FPV_PEER_SPECS
+      "roi_beacon=roi_chrominance_beacon.comp.spv=${CMAKE_CURRENT_BINARY_DIR}/roi_chrominance_beacon.comp.spv"
+      "roi_motion=roi_ego_motion_contrast.comp.spv=${CMAKE_CURRENT_BINARY_DIR}/roi_ego_motion_contrast.comp.spv"
+      "roi_cnn=roi_micro_heatmap_cnn.comp.spv=${CMAKE_CURRENT_BINARY_DIR}/roi_micro_heatmap_cnn.comp.spv"
     )
+    string(JOIN "," AR_FPV_PEER_SPECS_CSV ${AR_FPV_PEER_SPECS})
+    add_custom_command(
+      OUTPUT ${AR_FPV_EMBEDDED_PEER_HPP}
+      COMMAND ${CMAKE_COMMAND}
+        -DOUTPUT_HEADER=${AR_FPV_EMBEDDED_PEER_HPP}
+        -DFUNC_NAME=lookup_peer_roi_shader_spv
+        -DSPIRV_SPECS=${AR_FPV_PEER_SPECS_CSV}
+        -P ${CMAKE_SOURCE_DIR}/cmake/embed_spirv_header.cmake
+      DEPENDS ${AR_FPV_PEER_SPV_OUTPUTS} ${CMAKE_SOURCE_DIR}/cmake/embed_spirv_header.cmake
+      COMMENT "Embedding peer ROI compute SPIR-V shaders into C++20 header"
+    )
+    add_custom_target(ar_fpv_peer_shaders ALL DEPENDS ${AR_FPV_PEER_SPV_OUTPUTS} ${AR_FPV_EMBEDDED_PEER_HPP})
+    add_dependencies(ar_fpv_peer_tracker ar_fpv_peer_shaders)
+    target_include_directories(ar_fpv_peer_tracker PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_compile_definitions(ar_fpv_peer_tracker PRIVATE AR_FPV_HAS_EMBEDDED_PEER_SPV=1)
+    if(AR_FPV_PORTABLE_RELEASE)
+      target_compile_definitions(ar_fpv_peer_tracker PUBLIC AR_FPV_PEER_SHADER_SPV_DIR="")
+    else()
+      target_compile_definitions(ar_fpv_peer_tracker PUBLIC
+        AR_FPV_PEER_SHADER_SPV_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+      )
+    endif()
+  else()
+    target_compile_definitions(ar_fpv_peer_tracker PUBLIC AR_FPV_PEER_SHADER_SPV_DIR="")
   endif()
 endif()

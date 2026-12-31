@@ -51,10 +51,36 @@ if(AR_FPV_ENABLE_VULKAN)
   endforeach()
 
   if(AR_FPV_SPV_OUTPUTS)
-    add_custom_target(ar_fpv_shaders ALL DEPENDS ${AR_FPV_SPV_OUTPUTS})
-    add_dependencies(ar_fpv_compositor ar_fpv_shaders)
-    target_compile_definitions(ar_fpv_compositor PUBLIC
-      AR_FPV_SHADER_SPV_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    set(AR_FPV_EMBEDDED_COMP_HPP "${CMAKE_CURRENT_BINARY_DIR}/embedded_compositor_shaders.hpp")
+    set(AR_FPV_COMP_SPECS
+      "mv_vert=multiview_depth_ar.vert.spv=${CMAKE_CURRENT_BINARY_DIR}/multiview_depth_ar.vert.spv"
+      "mv_frag=multiview_depth_ar.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/multiview_depth_ar.frag.spv"
+      "lut_vert=fullscreen_ray_lut.vert.spv=${CMAKE_CURRENT_BINARY_DIR}/fullscreen_ray_lut.vert.spv"
+      "lut_frag=fullscreen_ray_lut.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/fullscreen_ray_lut.frag.spv"
     )
+    string(JOIN "," AR_FPV_COMP_SPECS_CSV ${AR_FPV_COMP_SPECS})
+    add_custom_command(
+      OUTPUT ${AR_FPV_EMBEDDED_COMP_HPP}
+      COMMAND ${CMAKE_COMMAND}
+        -DOUTPUT_HEADER=${AR_FPV_EMBEDDED_COMP_HPP}
+        -DFUNC_NAME=lookup_compositor_shader_spv
+        -DSPIRV_SPECS=${AR_FPV_COMP_SPECS_CSV}
+        -P ${CMAKE_SOURCE_DIR}/cmake/embed_spirv_header.cmake
+      DEPENDS ${AR_FPV_SPV_OUTPUTS} ${CMAKE_SOURCE_DIR}/cmake/embed_spirv_header.cmake
+      COMMENT "Embedding compositor SPIR-V shaders into C++20 header"
+    )
+    add_custom_target(ar_fpv_shaders ALL DEPENDS ${AR_FPV_SPV_OUTPUTS} ${AR_FPV_EMBEDDED_COMP_HPP})
+    add_dependencies(ar_fpv_compositor ar_fpv_shaders)
+    target_include_directories(ar_fpv_compositor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+    target_compile_definitions(ar_fpv_compositor PRIVATE AR_FPV_HAS_EMBEDDED_COMP_SPV=1)
+    if(AR_FPV_PORTABLE_RELEASE)
+      target_compile_definitions(ar_fpv_compositor PUBLIC AR_FPV_SHADER_SPV_DIR="")
+    else()
+      target_compile_definitions(ar_fpv_compositor PUBLIC
+        AR_FPV_SHADER_SPV_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+      )
+    endif()
+  else()
+    target_compile_definitions(ar_fpv_compositor PUBLIC AR_FPV_SHADER_SPV_DIR="")
   endif()
 endif()

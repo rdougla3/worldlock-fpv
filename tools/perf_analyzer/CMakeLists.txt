@@ -21,7 +21,7 @@ if(nlohmann_json_FOUND)
     ar_fpv_perf_analyzer_lib
   )
 
-  if(AR_FPV_ENABLE_VULKAN)
+  if(AR_FPV_ENABLE_VULKAN AND NOT AR_FPV_GSS_RELEASE_ONLY)
     add_executable(ar_fpv_round2_counterfactual_bench
       round2_counterfactual_bench.cpp
     )

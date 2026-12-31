@@ -93,11 +93,11 @@ class ElrsHidController {
   bool open_device(std::string* out_status = nullptr);
   void close_device() noexcept;
 
-  [[nodiscard]] bool is_open() const noexcept { return fd_ >= 0; }
+  [[nodiscard]] bool is_open() const noexcept { return fd_ >= 0 || glfw_joy_id_ >= 0; }
   [[nodiscard]] const std::string& active_device_name() const noexcept { return device_name_; }
   [[nodiscard]] const std::string& active_device_path() const noexcept { return device_path_; }
 
-  // Drains all pending non-blocking Linux input_event structs and returns latest stick state.
+  // Drains all pending non-blocking HID events and returns latest stick state.
   [[nodiscard]] ElrsStickState poll_latest(std::uint64_t t_host_us) noexcept;
 
  private:
@@ -109,6 +109,7 @@ class ElrsHidController {
 
   ElrsControllerConfig cfg_{};
   int fd_ = -1;
+  int glfw_joy_id_ = -1;
   std::string device_path_;
   std::string device_name_;
   std::array<AxisCalib, 16> axis_calib_{};

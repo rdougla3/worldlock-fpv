@@ -1,14 +1,11 @@
 #include "local_api_server.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -129,15 +126,34 @@ std::vector<std::uint8_t> build_ws_text_frame(const std::string& text) {
   return f;
 }
 
-bool send_all_bytes(int fd, const void* buf, std::size_t len) {
+bool send_all_bytes(net::SocketHandle fd, const void* buf, std::size_t len) {
   const auto* p = static_cast<const std::uint8_t*>(buf);
   std::size_t sent = 0;
   while (sent < len) {
-    const ssize_t n = ::send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+    const net::SSize n = net::socket_send(fd, p + sent, len - sent);
     if (n <= 0) return false;
     sent += static_cast<std::size_t>(n);
   }
   return true;
+}
+
+std::string guess_static_mime_type(const std::filesystem::path& p) {
+  std::string ext = p.extension().string();
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  if (ext == ".html" || ext == ".htm") return "text/html; charset=utf-8";
+  if (ext == ".js" || ext == ".mjs") return "application/javascript; charset=utf-8";
+  if (ext == ".css") return "text/css; charset=utf-8";
+  if (ext == ".json" || ext == ".map") return "application/json; charset=utf-8";
+  if (ext == ".svg") return "image/svg+xml";
+  if (ext == ".png") return "image/png";
+  if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+  if (ext == ".ico") return "image/x-icon";
+  if (ext == ".woff2") return "font/woff2";
+  if (ext == ".wasm") return "application/wasm";
+  if (ext == ".glb") return "model/gltf-binary";
+  return "application/octet-stream";
 }
 
 std::vector<std::string> split_path(const std::string& path_only) {
@@ -220,7 +236,106 @@ bool GroundstationDaemon::initialize(std::string* out_error) {
 
   fleet_.seed_starter_fleet_if_empty();
   scanner_.seed_starter_arena_if_empty(cfg_.repo_root_hint);
+  if (cfg_.shutdown_token.empty()) {
+    if (const char* env_tok = std::getenv("AR_FPV_GSD_SHUTDOWN_TOKEN")) {
+      cfg_.shutdown_token = env_tok;
+    }
+  }
+  sync_mast_bridge_binding(store_.get_station_settings(), false);
   return true;
+}
+
+void GroundstationDaemon::set_shutdown_callback(std::function<void()> cb) {
+  on_shutdown_cb_ = std::move(cb);
+}
+
+void GroundstationDaemon::sync_mast_bridge_binding(
+    const StationSettingsRecord& settings,
+    bool send_ctrl) {
+#if defined(__linux__)
+  const std::string def_mode = "usb_wfb_direct";
+#else
+  const std::string def_mode = "mast_bridge_udp";
+#endif
+  const std::string tx_mode = settings.wfb_config.value("transport_mode", def_mode);
+  if (tx_mode == "mast_bridge_udp") {
+    const std::string bhost =
+        settings.wfb_config.value("mast_bind_host", std::string("0.0.0.0"));
+    const auto tport = static_cast<std::uint16_t>(
+        std::clamp(settings.wfb_config.value("mast_telemetry_udp_port", 5602), 0, 65535));
+    (void)mast_bridge_.bind_or_rebind(bhost, tport);
+    if (send_ctrl) {
+      const std::string ctrl_ep = settings.wfb_config.value(
+          "mast_control_endpoint", std::string("192.168.144.1:5601"));
+      (void)mast_bridge_.send_wfb_control_config(ctrl_ep, settings.wfb_config);
+    }
+  } else {
+    mast_bridge_.close();
+  }
+}
+
+GroundstationDaemon::HttpResponse GroundstationDaemon::try_serve_static_web_asset(
+    const std::string& path_only) const {
+  if (cfg_.static_web_dir.empty()) {
+    return HttpResponse::error(404, "Not Found");
+  }
+  std::error_code ec;
+  const std::filesystem::path web_root =
+      std::filesystem::weakly_canonical(std::filesystem::path(cfg_.static_web_dir), ec);
+  if (ec || !std::filesystem::exists(web_root, ec)) {
+    return HttpResponse::error(404, "Static web directory does not exist");
+  }
+
+  std::string rel = path_only;
+  while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
+  if (rel.empty()) rel = "index.html";
+
+  // Reject explicit parent-directory traversal attempts immediately
+  if (rel.find("..") != std::string::npos) {
+    return HttpResponse::error(403, "Forbidden path traversal");
+  }
+
+  std::filesystem::path cand = std::filesystem::weakly_canonical(web_root / rel, ec);
+  if (ec) {
+    return HttpResponse::error(404, "Invalid static path");
+  }
+  const std::string root_str = web_root.string();
+  const std::string cand_str = cand.string();
+  if (cand_str.size() < root_str.size() ||
+      cand_str.compare(0, root_str.size(), root_str) != 0) {
+    return HttpResponse::error(403, "Forbidden path outside web root");
+  }
+
+  if (std::filesystem::is_directory(cand, ec)) {
+    cand = cand / "index.html";
+  }
+  if (!std::filesystem::is_regular_file(cand, ec)) {
+    // SPA history-API fallback for extensionless UI routes
+    if (std::filesystem::path(rel).extension().empty()) {
+      cand = web_root / "index.html";
+    }
+    if (!std::filesystem::is_regular_file(cand, ec)) {
+      return HttpResponse::error(404, "Static asset not found: " + path_only);
+    }
+  }
+
+  std::ifstream ifs(cand, std::ios::binary | std::ios::ate);
+  if (!ifs) {
+    return HttpResponse::error(404, "Unable to read static asset");
+  }
+  const std::streamsize sz = ifs.tellg();
+  if (sz < 0 || sz > 64 * 1024 * 1024) {
+    return HttpResponse::error(500, "Static asset size out of bounds");
+  }
+  HttpResponse r{};
+  r.status_code = 200;
+  r.content_type = guess_static_mime_type(cand);
+  r.body.resize(static_cast<std::size_t>(sz));
+  ifs.seekg(0);
+  if (sz > 0) {
+    ifs.read(reinterpret_cast<char*>(r.body.data()), sz);
+  }
+  return r;
 }
 
 void GroundstationDaemon::broadcast_ws_event(
@@ -236,7 +351,7 @@ void GroundstationDaemon::broadcast_ws_event(
   std::lock_guard<std::mutex> lk(ws_mu_);
   for (auto it = ws_clients_.begin(); it != ws_clients_.end();) {
     if (!send_all_bytes(*it, frame.data(), frame.size())) {
-      ::close(*it);
+      net::close_socket(*it);
       it = ws_clients_.erase(it);
     } else {
       ++it;
@@ -247,7 +362,9 @@ void GroundstationDaemon::broadcast_ws_event(
 GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
     const std::string& method,
     const std::string& target_path,
-    const std::string& body_str) {
+    const std::string& body_str,
+    const std::unordered_map<std::string, std::string>& req_headers,
+    bool is_loopback_peer) {
   const std::size_t qpos = target_path.find('?');
   const std::string path_only =
       (qpos == std::string::npos) ? target_path : target_path.substr(0, qpos);
@@ -263,7 +380,7 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
     return HttpResponse::json(200, {{"ok", true}});
   }
 
-  // Health
+  // Health & Authenticated Loopback Graceful Shutdown
   if (path_only == "/api/v1/health" && method == "GET") {
     return HttpResponse::json(200, {
         {"ok", true},
@@ -272,11 +389,35 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
         {"backend_mode", store_.get_station_settings().backend_mode},
     });
   }
+  if (path_only == "/api/v1/system/shutdown" && method == "POST") {
+    if (!is_loopback_peer) {
+      return HttpResponse::error(403, "Forbidden: shutdown restricted to loopback supervisor");
+    }
+    if (!cfg_.shutdown_token.empty()) {
+      std::string supplied;
+      auto hit = req_headers.find("x-worldlock-shutdown-token");
+      if (hit != req_headers.end()) {
+        supplied = hit->second;
+      } else {
+        const auto b = parse_body();
+        supplied = b.value("shutdown_token", std::string{});
+      }
+      if (supplied != cfg_.shutdown_token) {
+        return HttpResponse::error(403, "Forbidden: invalid shutdown token");
+      }
+    }
+    shutdown_requested_.store(true);
+    if (on_shutdown_cb_) {
+      on_shutdown_cb_();
+    }
+    return HttpResponse::json(200, {{"ok", true}, {"status", "SHUTTING_DOWN"}});
+  }
 
   // ---------------- STAGE 1: STATION SETUP ----------------
   if (path_only == "/api/v1/setup/probe" && method == "GET") {
     const auto settings = store_.get_station_settings();
-    const auto rep = StationSetupProbe::probe_all(settings);
+    const auto mast_snap = mast_bridge_.snapshot_status(steady_now_us());
+    const auto rep = StationSetupProbe::probe_all(settings, &mast_snap);
     return HttpResponse::json(200, {
         {"ok", true},
         {"settings", to_json_dto(settings)},
@@ -301,10 +442,12 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
       }
       std::string err;
       if (!store_.save_station_settings(cur, &err)) return HttpResponse::error(400, err);
+      sync_mast_bridge_binding(cur, true);
+      const auto mast_snap = mast_bridge_.snapshot_status(steady_now_us());
       return HttpResponse::json(200, {
           {"ok", true},
           {"settings", to_json_dto(store_.get_station_settings())},
-          {"readiness", StationSetupProbe::to_json(StationSetupProbe::probe_all(cur))},
+          {"readiness", StationSetupProbe::to_json(StationSetupProbe::probe_all(cur, &mast_snap))},
       });
     }
   }
@@ -858,46 +1001,54 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
     return HttpResponse::json(200, {{"ok", true}, {"artifacts", std::move(arr)}});
   }
 
+  if (!cfg_.static_web_dir.empty() && method == "GET" &&
+      path_only.rfind("/api/", 0) != 0 && path_only != "/ws") {
+    return try_serve_static_web_asset(path_only);
+  }
+
   return HttpResponse::error(404, "Unknown endpoint: " + method + " " + path_only);
 }
 
 bool GroundstationDaemon::start_server(std::string* out_error) {
   if (running_.load()) return true;
+  if (!net::ensure_sockets_initialized()) {
+    if (out_error != nullptr) *out_error = "WSAStartup() failed";
+    return false;
+  }
 
   listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (listen_fd_ < 0) {
+  if (listen_fd_ == net::kInvalidSocket) {
     if (out_error != nullptr) *out_error = "socket() failed";
     return false;
   }
-  int yes = 1;
-  ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  net::set_socket_reuseaddr(listen_fd_);
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(cfg_.port);
   ::inet_pton(AF_INET, cfg_.bind_host.c_str(), &addr.sin_addr);
 
-  if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+  if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
     if (out_error != nullptr) {
       *out_error = "bind() failed on " + cfg_.bind_host + ":" + std::to_string(cfg_.port);
     }
-    ::close(listen_fd_);
-    listen_fd_ = -1;
+    net::close_socket(listen_fd_);
+    listen_fd_ = net::kInvalidSocket;
     return false;
   }
 
   sockaddr_in actual{};
-  socklen_t alen = sizeof(actual);
+  net::SockLen alen = sizeof(actual);
   if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&actual), &alen) == 0) {
     bound_port_ = ntohs(actual.sin_port);
   } else {
     bound_port_ = cfg_.port;
   }
 
-  if (::listen(listen_fd_, 64) < 0) {
+  if (::listen(listen_fd_, 64) != 0) {
     if (out_error != nullptr) *out_error = "listen() failed";
-    ::close(listen_fd_);
-    listen_fd_ = -1;
+    net::close_socket(listen_fd_);
+    listen_fd_ = net::kInvalidSocket;
     return false;
   }
 
@@ -909,22 +1060,23 @@ bool GroundstationDaemon::start_server(std::string* out_error) {
 
 void GroundstationDaemon::stop_server() noexcept {
   if (!running_.exchange(false)) return;
-  if (listen_fd_ >= 0) {
-    ::shutdown(listen_fd_, SHUT_RDWR);
-    ::close(listen_fd_);
-    listen_fd_ = -1;
+  if (listen_fd_ != net::kInvalidSocket) {
+    net::shutdown_socket_rdwr(listen_fd_);
+    net::close_socket(listen_fd_);
+    listen_fd_ = net::kInvalidSocket;
   }
   if (accept_thread_.joinable()) accept_thread_.join();
   if (tick_thread_.joinable()) tick_thread_.join();
 
   {
     std::lock_guard<std::mutex> lk(ws_mu_);
-    for (int fd : ws_clients_) {
-      ::shutdown(fd, SHUT_RDWR);
-      ::close(fd);
+    for (net::SocketHandle fd : ws_clients_) {
+      net::shutdown_socket_rdwr(fd);
+      net::close_socket(fd);
     }
     ws_clients_.clear();
   }
+  mast_bridge_.close();
   scanner_.abort_active_scan();
   scanner_.wait_for_completion();
   race_.stop_or_abort_session(true);
@@ -933,33 +1085,38 @@ void GroundstationDaemon::stop_server() noexcept {
 void GroundstationDaemon::accept_loop() {
   while (running_.load()) {
     sockaddr_in caddr{};
-    socklen_t clen = sizeof(caddr);
-    const int cfd = ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&caddr), &clen);
-    if (cfd < 0) {
+    net::SockLen clen = sizeof(caddr);
+    const net::SocketHandle cfd =
+        ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&caddr), &clen);
+    if (cfd == net::kInvalidSocket) {
       if (!running_.load()) break;
       continue;
     }
-    std::thread([this, cfd]() { handle_client_socket(cfd); }).detach();
+    net::apply_socket_nosigpipe(cfd);
+    const bool is_loopback = (ntohl(caddr.sin_addr.s_addr) == INADDR_LOOPBACK);
+    std::thread([this, cfd, is_loopback]() { handle_client_socket(cfd, is_loopback); }).detach();
   }
 }
 
-void GroundstationDaemon::handle_client_socket(int client_fd) {
+void GroundstationDaemon::handle_client_socket(
+    net::SocketHandle client_fd,
+    bool is_loopback_peer) {
   std::string raw;
   raw.reserve(8192);
   char buf[4096];
   std::size_t header_end = std::string::npos;
 
   while (header_end == std::string::npos && raw.size() < 65536u) {
-    const ssize_t n = ::recv(client_fd, buf, sizeof(buf), 0);
+    const net::SSize n = net::socket_recv(client_fd, buf, sizeof(buf));
     if (n <= 0) {
-      ::close(client_fd);
+      net::close_socket(client_fd);
       return;
     }
     raw.append(buf, static_cast<std::size_t>(n));
     header_end = raw.find("\r\n\r\n");
   }
   if (header_end == std::string::npos) {
-    ::close(client_fd);
+    net::close_socket(client_fd);
     return;
   }
 
@@ -973,6 +1130,7 @@ void GroundstationDaemon::handle_client_socket(int client_fd) {
   std::size_t content_length = 0;
   bool is_websocket = false;
   std::string ws_key;
+  std::unordered_map<std::string, std::string> req_headers;
 
   while (std::getline(hss, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -981,12 +1139,17 @@ void GroundstationDaemon::handle_client_socket(int client_fd) {
     std::string k = line.substr(0, colon);
     std::string v = line.substr(colon + 1);
     while (!v.empty() && v.front() == ' ') v.erase(v.begin());
-    std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return std::tolower(c); });
+    std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    req_headers[k] = v;
     if (k == "content-length") {
       content_length = static_cast<std::size_t>(std::strtoull(v.c_str(), nullptr, 10));
     } else if (k == "upgrade") {
       std::string vl = v;
-      std::transform(vl.begin(), vl.end(), vl.begin(), [](unsigned char c) { return std::tolower(c); });
+      std::transform(vl.begin(), vl.end(), vl.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+      });
       if (vl.find("websocket") != std::string::npos) is_websocket = true;
     } else if (k == "sec-websocket-key") {
       ws_key = v;
@@ -1003,7 +1166,7 @@ void GroundstationDaemon::handle_client_socket(int client_fd) {
         "Connection: Upgrade\r\n"
         "Sec-WebSocket-Accept: " + accept_b64 + "\r\n\r\n";
     if (!send_all_bytes(client_fd, hs.data(), hs.size())) {
-      ::close(client_fd);
+      net::close_socket(client_fd);
       return;
     }
     {
@@ -1013,7 +1176,7 @@ void GroundstationDaemon::handle_client_socket(int client_fd) {
     // Drain incoming client pings / close frames until socket closes
     std::uint8_t drain[512];
     while (running_.load()) {
-      const ssize_t n = ::recv(client_fd, drain, sizeof(drain), 0);
+      const net::SSize n = net::socket_recv(client_fd, drain, sizeof(drain));
       if (n <= 0) break;
       if ((drain[0] & 0x0Fu) == 0x08u) break;  // Close opcode
     }
@@ -1022,26 +1185,28 @@ void GroundstationDaemon::handle_client_socket(int client_fd) {
       ws_clients_.erase(
           std::remove(ws_clients_.begin(), ws_clients_.end(), client_fd), ws_clients_.end());
     }
-    ::close(client_fd);
+    net::close_socket(client_fd);
     return;
   }
 
   // Read remaining HTTP request body up to Content-Length (capped at 16 MB)
   if (content_length > 16u * 1024u * 1024u) {
-    ::close(client_fd);
+    net::close_socket(client_fd);
     return;
   }
   std::string body = raw.substr(header_end + 4u);
   while (body.size() < content_length) {
-    const ssize_t n = ::recv(client_fd, buf, sizeof(buf), 0);
+    const net::SSize n = net::socket_recv(client_fd, buf, sizeof(buf));
     if (n <= 0) break;
     body.append(buf, static_cast<std::size_t>(n));
   }
   if (body.size() > content_length) body.resize(content_length);
 
-  const HttpResponse resp = handle_http_request(method, target_path, body);
+  const HttpResponse resp =
+      handle_http_request(method, target_path, body, req_headers, is_loopback_peer);
   std::string status_text = "OK";
   if (resp.status_code == 400) status_text = "Bad Request";
+  else if (resp.status_code == 403) status_text = "Forbidden";
   else if (resp.status_code == 404) status_text = "Not Found";
   else if (resp.status_code == 409) status_text = "Conflict";
   else if (resp.status_code >= 500) status_text = "Internal Server Error";
@@ -1051,15 +1216,15 @@ void GroundstationDaemon::handle_client_socket(int client_fd) {
       << "Content-Type: " << resp.content_type << "\r\n"
       << "Content-Length: " << resp.body.size() << "\r\n"
       << "Access-Control-Allow-Origin: *\r\n"
-      << "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
-      << "Access-Control-Allow-Headers: Content-Type\r\n"
+      << "Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\n"
+      << "Access-Control-Allow-Headers: Content-Type, X-WorldLock-Shutdown-Token\r\n"
       << "Connection: close\r\n\r\n";
   const std::string hdr_out = oss.str();
   send_all_bytes(client_fd, hdr_out.data(), hdr_out.size());
   if (!resp.body.empty()) {
     send_all_bytes(client_fd, resp.body.data(), resp.body.size());
   }
-  ::close(client_fd);
+  net::close_socket(client_fd);
 }
 
 void GroundstationDaemon::sim_and_telemetry_loop() {
@@ -1071,6 +1236,8 @@ void GroundstationDaemon::sim_and_telemetry_loop() {
   while (running_.load()) {
     next_wake += std::chrono::microseconds(8333);
     const std::uint64_t now_us = steady_now_us();
+
+    (void)mast_bridge_.poll_and_dispatch(now_us, &comp_pool_);
 
     const std::string mode = store_.get_station_settings().backend_mode;
     if ((tick_idx % 6) == 0) {

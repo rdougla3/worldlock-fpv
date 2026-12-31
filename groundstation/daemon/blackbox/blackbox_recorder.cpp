@@ -28,7 +28,11 @@ std::string sanitize_slug(const std::string& raw) {
 std::string utc_timestamp_prefix() {
   const std::time_t now = std::time(nullptr);
   std::tm tm_utc{};
+#if defined(_WIN32)
+  gmtime_s(&tm_utc, &now);
+#else
   gmtime_r(&now, &tm_utc);
+#endif
   char buf[32];
   std::snprintf(
       buf, sizeof(buf), "%04d%02d%02d_%02d%02d%02d",

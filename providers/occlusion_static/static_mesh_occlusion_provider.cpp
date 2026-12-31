@@ -7,6 +7,11 @@
 #include <Eigen/Geometry>
 
 #if defined(AR_FPV_HAS_TINYGLTF)
+#if defined(AR_FPV_TINYGLTF_HEADER_ONLY_IMPL)
+#define TINYGLTF_IMPLEMENTATION
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#endif
 #include <tiny_gltf.h>
 #endif
 

@@ -1,9 +1,6 @@
 #include "minimal_test.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "ar_fpv/platform_sockets.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -22,13 +19,16 @@
 #include "ipc/local_api_server.hpp"
 #include "policy_beta_coaster.hpp"
 #include "sei_codec.hpp"
+#include "udp_link_emulator.hpp"
 #include "virtual_entity_geometry.hpp"
+#include "vulkan_multiview_pipeline.hpp"
+#include "vulkan_roi_compute_dispatcher.hpp"
 
 namespace {
 
 std::filesystem::path make_temp_test_dir(const std::string& suffix) {
   const auto p = std::filesystem::temp_directory_path() /
-                 ("ar_fpv_gsd_test_" + suffix + "_" + std::to_string(::getpid()));
+                 ("ar_fpv_gsd_test_" + suffix + "_" + std::to_string(ar_fpv::net::current_process_id()));
   std::error_code ec;
   std::filesystem::remove_all(p, ec);
   std::filesystem::create_directories(p, ec);
@@ -444,8 +444,9 @@ AR_FPV_TEST(LiveLoopbackHttpAndTileCacheRoundtrip) {
   AR_EXPECT_TRUE(daemon.bound_port() > 0);
 
   auto raw_http_get = [&](const std::string& path) -> std::string {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    AR_EXPECT_TRUE(fd >= 0);
+    AR_EXPECT_TRUE(ar_fpv::net::ensure_sockets_initialized());
+    const ar_fpv::net::SocketHandle fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    AR_EXPECT_TRUE(fd != ar_fpv::net::kInvalidSocket);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(daemon.bound_port());
@@ -453,15 +454,17 @@ AR_FPV_TEST(LiveLoopbackHttpAndTileCacheRoundtrip) {
     AR_EXPECT_TRUE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
     const std::string req =
         "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-    AR_EXPECT_TRUE(::send(fd, req.data(), req.size(), 0) == static_cast<ssize_t>(req.size()));
+    AR_EXPECT_TRUE(
+        ar_fpv::net::socket_send(fd, req.data(), req.size()) ==
+        static_cast<ar_fpv::net::SSize>(req.size()));
     std::string resp;
     char buf[2048];
     while (true) {
-      const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+      const ar_fpv::net::SSize n = ar_fpv::net::socket_recv(fd, buf, sizeof(buf));
       if (n <= 0) break;
       resp.append(buf, static_cast<std::size_t>(n));
     }
-    ::close(fd);
+    ar_fpv::net::close_socket(fd);
     return resp;
   };
 
@@ -616,6 +619,268 @@ AR_FPV_TEST(MultiDronePeerTrailCompositorSessionIsolation) {
 
   std::filesystem::remove_all(tmp);
 }
+
+AR_FPV_TEST(MastBridgeUdpTelemetryHeartbeatAndRtpH265Reassembly) {
+  using namespace ar_fpv;
+  using namespace ar_fpv::gsd;
+
+  const auto tmp = make_temp_test_dir("mast_bridge");
+  DaemonConfig dcfg{};
+  dcfg.data_dir = tmp.string();
+  dcfg.port = 0;
+  GroundstationDaemon daemon(dcfg);
+  AR_EXPECT_TRUE(daemon.initialize(nullptr));
+
+  // Switch Stage 1 RF topology to Ethernet / USB-C Ground-Mast Bridge on ephemeral UDP port
+  const nlohmann::json set_body = {
+      {"backend_mode", "hardware"},
+      {"wfb_config", {
+          {"transport_mode", "mast_bridge_udp"},
+          {"channel_5ghz", 153},
+          {"fec_k", 8},
+          {"fec_n", 12},
+          {"mast_bind_host", "127.0.0.1"},
+          {"mast_video_udp_port", 5600},
+          {"mast_telemetry_udp_port", 0},
+          {"mast_control_endpoint", "127.0.0.1:59999"},
+      }},
+  };
+  const auto save_resp = daemon.handle_http_request("PUT", "/api/v1/setup/settings", set_body.dump());
+  AR_EXPECT_TRUE(save_resp.status_code == 200);
+  AR_EXPECT_TRUE(daemon.mast_bridge().is_listening());
+  const std::uint16_t mast_port = daemon.mast_bridge().bound_port();
+  AR_EXPECT_TRUE(mast_port > 0);
+
+  // Configure two sessions in CompositorSessionPool to verify 1PPS UDP peer poses stream through
+  PeerGraphicsConfig pcfg{};
+  pcfg.enabled = true;
+  pcfg.tracker_mode = PeerTrackerMode::kNullRtkOnly;
+  daemon.compositor_pool().register_participant_appearance("drone_alpha", "#14f1d9");
+  daemon.compositor_pool().register_participant_appearance("drone_bravo", "#f226d9");
+  daemon.compositor_pool().configure_drone_session("drone_alpha", "HDMI-A-1", {}, pcfg);
+  daemon.compositor_pool().configure_drone_session("drone_bravo", "DP-1", {}, pcfg);
+
+  // Transmit 1 Hz mast heartbeat + 1PPS peer pose packets over real OS UDP socket
+  AR_EXPECT_TRUE(net::ensure_sockets_initialized());
+  const net::SocketHandle tx = ::socket(AF_INET, SOCK_DGRAM, 0);
+  AR_EXPECT_TRUE(tx != net::kInvalidSocket);
+  sockaddr_in dst{};
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(mast_port);
+  ::inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+
+  auto send_json_udp = [&](const nlohmann::json& j) {
+    const std::string s = j.dump();
+    AR_EXPECT_TRUE(
+        net::socket_sendto(
+            tx, s.data(), s.size(), reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
+        static_cast<net::SSize>(s.size()));
+  };
+
+  send_json_udp({
+      {"type", "mast_status"},
+      {"mast_id", "mast_test_sbc"},
+      {"wfb_ready", true},
+      {"channel_5ghz", 153},
+      {"rssi_dbm", -46},
+      {"rtk_fix", "FIXED_BASE_RTCM3"},
+      {"satellites", 24},
+      {"survey_acc_m", 0.011},
+  });
+
+  for (int k = 0; k <= 12; ++k) {
+    send_json_udp({
+        {"type", "peer_pose_1pps"},
+        {"drone_id", "drone_bravo"},
+        {"t_1pps_us", 5000000ULL + static_cast<std::uint64_t>(k) * 50000ULL},
+        {"p_enu_m", {8.0 + 0.3 * k, 0.2, 2.5}},
+        {"q_enu_flu_xyzw", {0.0, 0.0, 0.0, 1.0}},
+        {"v_enu_mps", {6.0, 0.0, 0.0}},
+    });
+  }
+  net::close_socket(tx);
+
+  const std::uint64_t now_us = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  const std::size_t n_pkts = daemon.mast_bridge().poll_and_dispatch(now_us, &daemon.compositor_pool());
+  AR_EXPECT_TRUE(n_pkts == 14u);
+
+  const auto probe_j = parse_resp(daemon.handle_http_request("GET", "/api/v1/setup/probe", ""));
+  AR_EXPECT_TRUE(probe_j["readiness"]["overall_ready"].get<bool>());
+  AR_EXPECT_TRUE(probe_j["readiness"]["wfb_rf_audit"]["ready"].get<bool>());
+  AR_EXPECT_TRUE(probe_j["readiness"]["wfb_rf_audit"]["mast_bridge"]["heartbeat_fresh"].get<bool>());
+  AR_EXPECT_TRUE(probe_j["readiness"]["wfb_rf_audit"]["mast_bridge"]["rssi_dbm"].get<int>() == -46);
+  AR_EXPECT_TRUE(probe_j["readiness"]["rtk_base_audit"]["ready"].get<bool>());
+
+  // Verify RFC 7798 RTP H.265 (Single-NALU PREFIX_SEI_NUT + FU-fragmented Slice + Marker M=1)
+  UdpLinkEmulator rtp_rx;
+  AR_EXPECT_TRUE(rtp_rx.initialize_receiver("127.0.0.1", 0));
+
+  FramePoseHeader hdr{};
+  hdr.frame_id = 77;
+  hdr.t_exp_mid_us = 5500000ULL;
+  hdr.flags = PoseHeaderFlags::kPoseValid | PoseHeaderFlags::kRtkFixed;
+  const auto sei_annex_b_opt = pack_h265_prefix_sei_nalu(hdr);
+  AR_EXPECT_TRUE(sei_annex_b_opt.has_value());
+  const std::vector<std::uint8_t>& sei_annex_b = *sei_annex_b_opt;
+  // Strip 4-byte 00 00 00 01 start code to form raw HEVC NALU for RTP Single-NALU packet
+  AR_EXPECT_TRUE(sei_annex_b.size() > 6u);
+  const std::vector<std::uint8_t> sei_nalu(sei_annex_b.begin() + 4, sei_annex_b.end());
+
+  const net::SocketHandle rtp_tx = ::socket(AF_INET, SOCK_DGRAM, 0);
+  AR_EXPECT_TRUE(rtp_tx != net::kInvalidSocket);
+  sockaddr_in rtp_dst{};
+  rtp_dst.sin_family = AF_INET;
+  rtp_dst.sin_port = htons(rtp_rx.bound_port());
+  ::inet_pton(AF_INET, "127.0.0.1", &rtp_dst.sin_addr);
+
+  auto make_rtp_hdr = [](bool marker, std::uint16_t seq, std::uint32_t ts) {
+    std::vector<std::uint8_t> h(12, 0u);
+    h[0] = 0x80u;  // V=2
+    h[1] = static_cast<std::uint8_t>((marker ? 0x80u : 0x00u) | 96u);
+    h[2] = static_cast<std::uint8_t>((seq >> 8u) & 0xFFu);
+    h[3] = static_cast<std::uint8_t>(seq & 0xFFu);
+    h[4] = static_cast<std::uint8_t>((ts >> 24u) & 0xFFu);
+    h[5] = static_cast<std::uint8_t>((ts >> 16u) & 0xFFu);
+    h[6] = static_cast<std::uint8_t>((ts >> 8u) & 0xFFu);
+    h[7] = static_cast<std::uint8_t>(ts & 0xFFu);
+    return h;
+  };
+
+  // Packet 1: Single-NALU PREFIX_SEI_NUT (M=0, ts=90000)
+  {
+    auto p1 = make_rtp_hdr(false, 1, 90000u);
+    p1.insert(p1.end(), sei_nalu.begin(), sei_nalu.end());
+    net::socket_sendto(rtp_tx, p1.data(), p1.size(), reinterpret_cast<const sockaddr*>(&rtp_dst), sizeof(rtp_dst));
+  }
+  // Packet 2 & 3: FU-fragmented IDR slice (orig nal_type = 19 -> PayloadHdr nal_type = 49)
+  {
+    auto p2 = make_rtp_hdr(false, 2, 90000u);
+    p2.push_back(static_cast<std::uint8_t>(49u << 1u));
+    p2.push_back(0x01u);
+    p2.push_back(static_cast<std::uint8_t>(0x80u | 19u));  // S=1, E=0, Type=19
+    for (int i = 0; i < 64; ++i) p2.push_back(static_cast<std::uint8_t>(0xA0 + (i & 0x0F)));
+    net::socket_sendto(rtp_tx, p2.data(), p2.size(), reinterpret_cast<const sockaddr*>(&rtp_dst), sizeof(rtp_dst));
+
+    auto p3 = make_rtp_hdr(true, 3, 90000u);  // M=1 completes Access Unit!
+    p3.push_back(static_cast<std::uint8_t>(49u << 1u));
+    p3.push_back(0x01u);
+    p3.push_back(static_cast<std::uint8_t>(0x40u | 19u));  // S=0, E=1, Type=19
+    for (int i = 0; i < 48; ++i) p3.push_back(static_cast<std::uint8_t>(0xB0 + (i & 0x0F)));
+    net::socket_sendto(rtp_tx, p3.data(), p3.size(), reinterpret_cast<const sockaddr*>(&rtp_dst), sizeof(rtp_dst));
+  }
+  net::close_socket(rtp_tx);
+
+  const auto rtp_au = rtp_rx.receive_access_unit();
+  AR_EXPECT_TRUE(rtp_au.has_value());
+  AuSeqKeyedSeiDemuxer demux(16);
+  const std::uint64_t seq = demux.ingest_access_unit(*rtp_au);
+  const auto unpacked = demux.take_pose_for_decoded_au(seq);
+  AR_EXPECT_TRUE(unpacked.has_value());
+  AR_EXPECT_TRUE(unpacked->frame_id == 77ULL);
+  AR_EXPECT_TRUE(unpacked->t_exp_mid_us == 5500000ULL);
+
+  std::filesystem::remove_all(tmp);
+}
+
+AR_FPV_TEST(StaticWebAssetServingPathTraversalAndAuthShutdown) {
+  using namespace ar_fpv::gsd;
+
+  const auto tmp = make_temp_test_dir("static_web_and_shutdown");
+  const auto web_dir = tmp / "web";
+  std::filesystem::create_directories(web_dir / "assets");
+  {
+    std::ofstream ofs(web_dir / "index.html");
+    ofs << "<!doctype html><html><body>WorldLock Portable UI</body></html>";
+  }
+  {
+    std::ofstream ofs(web_dir / "assets" / "app.js");
+    ofs << "console.log('worldlock_ok');";
+  }
+
+  DaemonConfig cfg{};
+  cfg.data_dir = (tmp / "data").string();
+  cfg.static_web_dir = web_dir.string();
+  cfg.shutdown_token = "secret_supervisor_tok_42";
+  cfg.port = 0;
+
+  GroundstationDaemon daemon(cfg);
+  AR_EXPECT_TRUE(daemon.initialize(nullptr));
+
+  const auto root_r = daemon.handle_http_request("GET", "/", "");
+  AR_EXPECT_TRUE(root_r.status_code == 200);
+  AR_EXPECT_TRUE(root_r.content_type.find("text/html") != std::string::npos);
+
+  const auto js_r = daemon.handle_http_request("GET", "/assets/app.js", "");
+  AR_EXPECT_TRUE(js_r.status_code == 200);
+  AR_EXPECT_TRUE(js_r.content_type.find("javascript") != std::string::npos);
+
+  // SPA extensionless route falls back to index.html
+  const auto spa_r = daemon.handle_http_request("GET", "/stage/race-control", "");
+  AR_EXPECT_TRUE(spa_r.status_code == 200);
+
+  // Directory traversal MUST be rejected with 403
+  const auto trav_r = daemon.handle_http_request("GET", "/../../etc/passwd", "");
+  AR_EXPECT_TRUE(trav_r.status_code == 403);
+
+  // Shutdown security: non-loopback or missing/invalid token MUST fail with 403
+  AR_EXPECT_TRUE(
+      daemon.handle_http_request("POST", "/api/v1/system/shutdown", "{}", {}, true).status_code ==
+      403);
+  AR_EXPECT_TRUE(
+      daemon.handle_http_request(
+                "POST",
+                "/api/v1/system/shutdown",
+                "{}",
+                {{"x-worldlock-shutdown-token", "secret_supervisor_tok_42"}},
+                false)
+          .status_code == 403);
+  AR_EXPECT_TRUE(!daemon.shutdown_requested());
+
+  // Valid loopback + token triggers clean shutdown
+  bool cb_fired = false;
+  daemon.set_shutdown_callback([&]() { cb_fired = true; });
+  const auto ok_shut = daemon.handle_http_request(
+      "POST",
+      "/api/v1/system/shutdown",
+      "{}",
+      {{"x-worldlock-shutdown-token", "secret_supervisor_tok_42"}},
+      true);
+  AR_EXPECT_TRUE(ok_shut.status_code == 200);
+  AR_EXPECT_TRUE(daemon.shutdown_requested());
+  AR_EXPECT_TRUE(cb_fired);
+
+  std::filesystem::remove_all(tmp);
+}
+
+#if defined(AR_FPV_HAS_VULKAN)
+AR_FPV_TEST(EmbeddedSpirvZeroDiskShaderRelocatability) {
+  using namespace ar_fpv;
+  KannalaBrandtIntrinsics intr{};
+  intr.width = 640;
+  intr.height = 360;
+  intr.fx = 305.0;
+  intr.fy = 305.0;
+  intr.cx = 320.0;
+  intr.cy = 180.0;
+
+  PyramidMultiviewConfig pyr{};
+  pyr.face_resolution = 256;
+
+  // Pass a nonexistent directory so shader creation MUST succeed purely from embedded C++20 SPIR-V
+  VulkanMultiviewPipeline pipe;
+  if (pipe.initialize(intr, pyr, "/tmp/ar_fpv_nonexistent_spv_dir_reloc_check")) {
+    VulkanRoiComputeDispatcher roi_disp;
+    AR_EXPECT_TRUE(roi_disp.initialize_shared(
+        pipe.shared_video_device(),
+        [&]() { pipe.lock_queue(); },
+        [&]() { pipe.unlock_queue(); },
+        ""));
+  }
+}
+#endif
 
 int main() {
   return ar_fpv::testing::run_all();

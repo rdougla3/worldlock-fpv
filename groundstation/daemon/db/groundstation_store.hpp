@@ -22,17 +22,32 @@ struct AcroRatesDto {
 struct StationSettingsRecord {
   std::string backend_mode = "sitl";  // "sitl" | "hardware"
   nlohmann::json wfb_config = {
+#if defined(__linux__)
+      {"transport_mode", "usb_wfb_direct"},  // "usb_wfb_direct" | "mast_bridge_udp"
+#else
+      {"transport_mode", "mast_bridge_udp"},
+#endif
       {"interfaces", nlohmann::json::array({"wlan_wfb0", "wlan_wfb1"})},
       {"channel_5ghz", 149},
       {"bandwidth_mhz", 20},
       {"fec_k", 8},
       {"fec_n", 12},
       {"tx_power_dbm", 25},
+      {"mast_bind_host", "0.0.0.0"},
+      {"mast_video_udp_port", 5600},
+      {"mast_telemetry_udp_port", 5602},
+      {"mast_control_endpoint", "192.168.144.1:5601"},
   };
   nlohmann::json rtk_base_config = {
+#if defined(_WIN32)
+      {"serial_port", "COM3"},
+#elif defined(__APPLE__)
+      {"serial_port", "/dev/cu.usbmodem101"},
+#else
       {"serial_port", "/dev/ttyACM0"},
+#endif
       {"baud_rate", 115200},
-      {"mode", "survey_in"},
+      {"mode", "survey_in"},  // "survey_in" | "fixed_base" | "ntrip_tcp" | "mast_rtcm3"
       {"survey_min_duration_s", 60},
       {"survey_acc_limit_m", 0.50},
       {"fixed_lat_deg", 30.267153},

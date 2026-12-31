@@ -14,15 +14,22 @@ export interface AcroRates {
   stick_deadband: number;
 }
 
+export type WfbTransportMode = 'usb_wfb_direct' | 'mast_bridge_udp';
+
 export interface StationSettings {
   backend_mode: BackendMode;
   wfb_config: {
+    transport_mode?: WfbTransportMode;
     interfaces: string[];
     channel_5ghz: number;
     bandwidth_mhz: number;
     fec_k: number;
     fec_n: number;
     tx_power_dbm: number;
+    mast_bind_host?: string;
+    mast_video_udp_port?: number;
+    mast_telemetry_udp_port?: number;
+    mast_control_endpoint?: string;
   };
   rtk_base_config: {
     serial_port: string;
@@ -50,8 +57,10 @@ export interface StationSettings {
 
 export interface StationReadiness {
   backend_mode: BackendMode;
+  host_os?: string;
   overall_ready: boolean;
   drm_goggle_audit: {
+    presenter_backend?: string;
     dri_card_path: string;
     preferred_connector: string;
     device_opened: boolean;
@@ -70,9 +79,21 @@ export interface StationReadiness {
   wfb_rf_audit: {
     ready: boolean;
     mode: string;
+    transport_mode?: WfbTransportMode;
     channel_5ghz: number;
     fec_k: number;
     fec_n: number;
+    mast_bridge?: {
+      socket_listening: boolean;
+      video_udp_port: number;
+      telemetry_udp_port: number;
+      control_endpoint: string;
+      heartbeat_fresh: boolean;
+      heartbeats_received: number;
+      peer_poses_received: number;
+      rssi_dbm: number;
+      mast_node_id: string;
+    };
     detected_wireless_nics: Array<{
       interface: string;
       driver: string;

@@ -1,0 +1,16 @@
+# WorldLock FPV Groundstation — udev Hardware Access Rules
+# Grants logged-in seat user (`TAG+="uaccess"`) non-root access to:
+# 1. Portable RTK Base GNSS receivers (u-blox ZED-F9P, Unicore UM980, WitMotion ByNav M20, CP210x/CH340/FTDI)
+# 2. ExpressLRS / EdgeTX / OpenTX USB HID Radio Controllers (Radiomaster, Jumper, TBS)
+
+# u-blox AG (ZED-F9P / M10 USB CDC-ACM)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1546", MODE="0660", TAG+="uaccess"
+# Silicon Labs CP210x, QinHeng CH340/CH343, FTDI FT232 (Unicore UM980 / WitMotion WTRTK-M20)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", MODE="0660", TAG+="uaccess"
+
+# OpenTX / EdgeTX / ExpressLRS USB HID Joysticks (pid.codes 1209:4f54 & STM32 0483:5710/5720)
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4f54", MODE="0660", TAG+="uaccess"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5710", MODE="0660", TAG+="uaccess"
+KERNEL=="event*", SUBSYSTEM=="input", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5720", MODE="0660", TAG+="uaccess"

@@ -10,8 +10,24 @@
 #include <vector>
 
 #if defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#include <windows.h>
+#endif
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#if defined(_WIN32)
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 #endif
 
 namespace ar_fpv {
@@ -245,6 +261,7 @@ void WindowedSwapchainPresenter::rasterize_fps_badge_rgba8(
 struct WindowedSwapchainPresenter::Impl {
   std::uint64_t presented_frames = 0;
   bool window_active = false;
+  bool exclusive_fullscreen_acquired = false;
   bool show_fps_overlay = true;
   double displayed_fps = 0.0;
   bool has_fps_sample = false;
@@ -308,7 +325,19 @@ struct WindowedSwapchainPresenter::Impl {
       if (sem_blit_done) vkDestroySemaphore(dev, sem_blit_done, nullptr);
       if (sem_img_avail) vkDestroySemaphore(dev, sem_img_avail, nullptr);
       if (cmd_pool) vkDestroyCommandPool(dev, cmd_pool, nullptr);
-      if (swapchain) vkDestroySwapchainKHR(dev, swapchain, nullptr);
+      if (swapchain) {
+#if defined(_WIN32) && defined(VK_EXT_full_screen_exclusive)
+        if (exclusive_fullscreen_acquired) {
+          auto pfn_rel = reinterpret_cast<PFN_vkReleaseFullScreenExclusiveModeEXT>(
+              vkGetDeviceProcAddr(dev, "vkReleaseFullScreenExclusiveModeEXT"));
+          if (pfn_rel) {
+            (void)pfn_rel(dev, swapchain);
+          }
+          exclusive_fullscreen_acquired = false;
+        }
+#endif
+        vkDestroySwapchainKHR(dev, swapchain, nullptr);
+      }
     }
     if (surface != VK_NULL_HANDLE && inst != VK_NULL_HANDLE) {
       vkDestroySurfaceKHR(inst, surface, nullptr);
@@ -438,6 +467,54 @@ std::uint64_t WindowedSwapchainPresenter::presented_frames() const noexcept {
   return impl_->presented_frames;
 }
 
+std::vector<DisplayOutputDescriptor> WindowedSwapchainPresenter::enumerate_display_outputs() {
+  std::vector<DisplayOutputDescriptor> out;
+#if defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
+  if (glfwInit() != GLFW_TRUE) {
+    return out;
+  }
+  int mon_cnt = 0;
+  GLFWmonitor** mons = glfwGetMonitors(&mon_cnt);
+  GLFWmonitor* primary = glfwGetPrimaryMonitor();
+  for (int i = 0; i < mon_cnt && mons != nullptr; ++i) {
+    GLFWmonitor* m = mons[i];
+    if (m == nullptr) continue;
+    DisplayOutputDescriptor desc{};
+    desc.monitor_index = static_cast<std::uint32_t>(i);
+    const char* mname = glfwGetMonitorName(m);
+    desc.name = (mname != nullptr && mname[0] != '\0')
+                    ? (std::string("DISP-") + std::to_string(i) + ":" + mname)
+                    : (std::string("DISP-") + std::to_string(i));
+    desc.connected = true;
+    desc.is_primary_desktop = (m == primary);
+
+    const GLFWvidmode* cur_mode = glfwGetVideoMode(m);
+    int mode_cnt = 0;
+    const GLFWvidmode* vmodes = glfwGetVideoModes(m, &mode_cnt);
+    for (int k = 0; k < mode_cnt && vmodes != nullptr; ++k) {
+      const double hz = static_cast<double>(vmodes[k].refreshRate);
+      desc.max_refresh_hz = std::max(desc.max_refresh_hz, hz);
+      const bool pref = (cur_mode != nullptr &&
+                         vmodes[k].width == cur_mode->width &&
+                         vmodes[k].height == cur_mode->height &&
+                         vmodes[k].refreshRate == cur_mode->refreshRate);
+      desc.modes.push_back({
+          static_cast<std::uint32_t>(vmodes[k].width),
+          static_cast<std::uint32_t>(vmodes[k].height),
+          hz,
+          pref,
+      });
+    }
+    out.push_back(std::move(desc));
+  }
+#endif
+  return out;
+}
+
+bool WindowedSwapchainPresenter::exclusive_fullscreen_active() const noexcept {
+  return impl_->exclusive_fullscreen_acquired;
+}
+
 std::string WindowedSwapchainPresenter::active_present_mode_name() const {
   return impl_->present_mode_str;
 }
@@ -468,6 +545,15 @@ bool WindowedSwapchainPresenter::initialize_window(
     std::uint32_t width,
     std::uint32_t height,
     const char* window_title) {
+  return initialize_window(shared_pipeline, width, height, window_title, WindowPresenterOptions{});
+}
+
+bool WindowedSwapchainPresenter::initialize_window(
+    VulkanMultiviewPipeline& shared_pipeline,
+    std::uint32_t width,
+    std::uint32_t height,
+    const char* window_title,
+    const WindowPresenterOptions& opts) {
 #if defined(AR_FPV_HAS_VULKAN) && defined(AR_FPV_HAS_GLFW)
   const SharedVulkanVideoDevice shared = shared_pipeline.shared_video_device();
   if (!shared.has_swapchain || shared.vk_device == 0 || shared.qf_graphics < 0) {
@@ -479,11 +565,48 @@ bool WindowedSwapchainPresenter::initialize_window(
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
 
+  GLFWmonitor* target_mon = nullptr;
+  int mon_x = 0;
+  int mon_y = 0;
+  bool place_borderless_on_mon = false;
+  if (opts.target_monitor_index >= 0) {
+    int mon_cnt = 0;
+    GLFWmonitor** mons = glfwGetMonitors(&mon_cnt);
+    GLFWmonitor* primary = glfwGetPrimaryMonitor();
+    if (mons != nullptr && opts.target_monitor_index < mon_cnt) {
+      GLFWmonitor* cand = mons[opts.target_monitor_index];
+      // Protect primary desktop monitor when engaging exclusive fullscreen goggle mode
+      if (!opts.exclusive_fullscreen_goggle || cand != primary || mon_cnt == 1) {
+        target_mon = cand;
+        if (const GLFWvidmode* vm = glfwGetVideoMode(target_mon)) {
+          width = static_cast<std::uint32_t>(vm->width);
+          height = static_cast<std::uint32_t>(vm->height);
+          glfwWindowHint(GLFW_REFRESH_RATE, static_cast<int>(opts.target_refresh_hz));
+        }
+        glfwGetMonitorPos(target_mon, &mon_x, &mon_y);
+      }
+    }
+  }
+
+#if defined(_WIN32)
+  // On Win32 with VK_EXT_full_screen_exclusive (APPLICATION_CONTROLLED), create a borderless
+  // monitor-sized popup positioned directly over the goggle HMONITOR so Vulkan controls acquisition.
+  if (target_mon != nullptr && opts.exclusive_fullscreen_goggle && shared.has_full_screen_exclusive) {
+    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+    glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
+    place_borderless_on_mon = true;
+    target_mon = nullptr;
+  }
+#endif
+
   impl_->window = glfwCreateWindow(
-      static_cast<int>(width), static_cast<int>(height), window_title, nullptr, nullptr);
+      static_cast<int>(width), static_cast<int>(height), window_title, target_mon, nullptr);
   if (!impl_->window) {
     glfwTerminate();
     return false;
+  }
+  if (place_borderless_on_mon) {
+    glfwSetWindowPos(impl_->window, mon_x, mon_y);
   }
 
   impl_->pipeline = &shared_pipeline;
@@ -563,9 +686,39 @@ bool WindowedSwapchainPresenter::initialize_window(
   scci.presentMode = chosen_pm;
   scci.clipped = VK_TRUE;
 
-  if (vkCreateSwapchainKHR(impl_->dev, &scci, nullptr, &impl_->swapchain) != VK_SUCCESS) {
-    return false;
+#if defined(_WIN32) && defined(VK_EXT_full_screen_exclusive)
+  VkSurfaceFullScreenExclusiveWin32InfoEXT fse_win32{};
+  VkSurfaceFullScreenExclusiveInfoEXT fse_info{};
+  const bool want_win32_fse =
+      opts.exclusive_fullscreen_goggle && shared.has_full_screen_exclusive;
+  if (want_win32_fse) {
+    HWND hwnd = glfwGetWin32Window(impl_->window);
+    fse_win32.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT;
+    fse_win32.hmonitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    fse_info.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
+    fse_info.pNext = &fse_win32;
+    fse_info.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT;
+    scci.pNext = &fse_info;
   }
+#endif
+
+  if (vkCreateSwapchainKHR(impl_->dev, &scci, nullptr, &impl_->swapchain) != VK_SUCCESS) {
+    scci.pNext = nullptr;
+    if (vkCreateSwapchainKHR(impl_->dev, &scci, nullptr, &impl_->swapchain) != VK_SUCCESS) {
+      return false;
+    }
+  }
+
+#if defined(_WIN32) && defined(VK_EXT_full_screen_exclusive)
+  if (scci.pNext != nullptr) {
+    auto pfn_acq = reinterpret_cast<PFN_vkAcquireFullScreenExclusiveModeEXT>(
+        vkGetDeviceProcAddr(impl_->dev, "vkAcquireFullScreenExclusiveModeEXT"));
+    if (pfn_acq && pfn_acq(impl_->dev, impl_->swapchain) == VK_SUCCESS) {
+      impl_->exclusive_fullscreen_acquired = true;
+      impl_->present_mode_str += "+WIN32_DIRECTFLIP";
+    }
+  }
+#endif
 
   std::uint32_t sc_cnt = 0;
   vkGetSwapchainImagesKHR(impl_->dev, impl_->swapchain, &sc_cnt, nullptr);

@@ -2,7 +2,9 @@ build/
 build-*/
 cmake-build-*/
 install/
+dist/
 log/
+vids/
 .cache/
 compile_commands.json
 *.o
@@ -26,6 +28,8 @@ groundstation/app/dist/
 groundstation/app/test-results/
 groundstation/app/playwright-report/
 groundstation/app/src-tauri/target/
+groundstation/app/src-tauri/binaries/
+groundstation/app/src-tauri/resources/
 *.tsbuildinfo
 docs/fleet_reorder_links.md
 docs/assembly_fastener_guide.md

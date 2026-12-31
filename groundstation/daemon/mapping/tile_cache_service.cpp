@@ -16,7 +16,11 @@ namespace ar_fpv::gsd {
 namespace {
 
 bool has_curl_binary() {
-  static const bool available = (std::system("which curl >/dev/null 2>&1") == 0);
+#if defined(_WIN32)
+  static const bool available = (std::system("where curl.exe >NUL 2>&1") == 0);
+#else
+  static const bool available = (std::system("command -v curl >/dev/null 2>&1") == 0);
+#endif
   return available;
 }
 
@@ -53,13 +57,22 @@ std::optional<std::vector<std::uint8_t>> fetch_url_bytes_bounded(const std::stri
   if (!has_curl_binary()) return std::nullopt;
   // Disallow shell metacharacters in URL
   for (char c : url) {
-    if (c == '\'' || c == '"' || c == '`' || c == '$' || c == ';' || c == '|' || c == '&' || c == ' ') {
+    if (c == '\'' || c == '"' || c == '`' || c == '$' || c == ';' || c == '|' || c == '&' ||
+        c == ' ' || c == '%' || c == '\r' || c == '\n') {
       return std::nullopt;
     }
   }
+#if defined(_WIN32)
   const std::string cmd =
-      "curl -fsSL --connect-timeout 2 --max-time 4 -A 'WorldLockGroundstation/1.0' '" + url + "'";
+      "curl.exe -fsSL --connect-timeout 2 --max-time 4 -A \"WorldLockGroundstation/1.0\" \"" +
+      url + "\"";
+  FILE* pipe = _popen(cmd.c_str(), "rb");
+#else
+  const std::string cmd =
+      "curl -fsSL --connect-timeout 2 --max-time 4 -A \"WorldLockGroundstation/1.0\" \"" +
+      url + "\"";
   FILE* pipe = popen(cmd.c_str(), "r");
+#endif
   if (pipe == nullptr) return std::nullopt;
   std::vector<std::uint8_t> buf;
   std::uint8_t chunk[4096];
@@ -68,7 +81,11 @@ std::optional<std::vector<std::uint8_t>> fetch_url_bytes_bounded(const std::stri
     if (n > 0) buf.insert(buf.end(), chunk, chunk + n);
     if (n < sizeof(chunk)) break;
   }
+#if defined(_WIN32)
+  const int rc = _pclose(pipe);
+#else
   const int rc = pclose(pipe);
+#endif
   if (rc != 0 || buf.size() < 64u) return std::nullopt;
   return buf;
 }

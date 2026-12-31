@@ -37,6 +37,8 @@ struct SharedVulkanVideoDevice {
   int qf_video_decode = -1;
   bool has_h265_decode = false;
   bool has_swapchain = false;
+  bool has_full_screen_exclusive = false;
+  bool has_metal_objects = false;
   std::vector<const char*> enabled_dev_extensions;
 };
 

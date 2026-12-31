@@ -8,8 +8,13 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <string_view>
 
 #include "micro_quad_default_weights.hpp"
+
+#if defined(AR_FPV_HAS_EMBEDDED_PEER_SPV)
+#include "embedded_peer_roi_shaders.hpp"
+#endif
 
 namespace ar_fpv {
 namespace {
@@ -192,13 +197,25 @@ struct VulkanRoiComputeDispatcher::Impl {
     return true;
   }
 
-  VkShaderModule create_shader_mod(const std::string& path) {
-    const auto words = load_spv_words(path);
-    if (words.empty()) return VK_NULL_HANDLE;
+  VkShaderModule create_shader_mod(const std::string& spv_dir, std::string_view spv_filename) {
+    std::vector<std::uint32_t> disk_words;
+    std::span<const std::uint32_t> code_span{};
+    if (!spv_dir.empty()) {
+      disk_words = load_spv_words(spv_dir + "/" + std::string(spv_filename));
+      if (!disk_words.empty()) {
+        code_span = disk_words;
+      }
+    }
+#if defined(AR_FPV_HAS_EMBEDDED_PEER_SPV)
+    if (code_span.empty()) {
+      code_span = embedded_spv::lookup_peer_roi_shader_spv(spv_filename);
+    }
+#endif
+    if (code_span.empty()) return VK_NULL_HANDLE;
     VkShaderModuleCreateInfo smci{};
     smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    smci.codeSize = words.size() * sizeof(std::uint32_t);
-    smci.pCode = words.data();
+    smci.codeSize = code_span.size() * sizeof(std::uint32_t);
+    smci.pCode = code_span.data();
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &smci, nullptr, &mod) != VK_SUCCESS) return VK_NULL_HANDLE;
     return mod;
@@ -318,9 +335,9 @@ struct VulkanRoiComputeDispatcher::Impl {
       unlock_q();
     }
 
-    VkShaderModule sm_beacon = create_shader_mod(spv_dir + "/roi_chrominance_beacon.comp.spv");
-    VkShaderModule sm_motion = create_shader_mod(spv_dir + "/roi_ego_motion_contrast.comp.spv");
-    VkShaderModule sm_cnn = create_shader_mod(spv_dir + "/roi_micro_heatmap_cnn.comp.spv");
+    VkShaderModule sm_beacon = create_shader_mod(spv_dir, "roi_chrominance_beacon.comp.spv");
+    VkShaderModule sm_motion = create_shader_mod(spv_dir, "roi_ego_motion_contrast.comp.spv");
+    VkShaderModule sm_cnn = create_shader_mod(spv_dir, "roi_micro_heatmap_cnn.comp.spv");
     if (!sm_beacon || !sm_motion || !sm_cnn) {
       if (sm_beacon) vkDestroyShaderModule(dev, sm_beacon, nullptr);
       if (sm_motion) vkDestroyShaderModule(dev, sm_motion, nullptr);
@@ -706,8 +723,32 @@ bool VulkanRoiComputeDispatcher::initialize_standalone(const std::string& spv_di
   app.pApplicationName = "ar_fpv_roi_compute";
   app.apiVersion = VK_API_VERSION_1_2;
 
+  std::uint32_t inst_ext_cnt = 0;
+  vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_cnt, nullptr);
+  std::vector<VkExtensionProperties> avail_inst_exts(inst_ext_cnt);
+  vkEnumerateInstanceExtensionProperties(nullptr, &inst_ext_cnt, avail_inst_exts.data());
+  bool has_portability_enum = false;
+  std::vector<const char*> inst_exts;
+  for (const auto& e : avail_inst_exts) {
+    if (std::string_view(e.extensionName) == "VK_KHR_portability_enumeration") {
+      has_portability_enum = true;
+      inst_exts.push_back("VK_KHR_portability_enumeration");
+    } else if (std::string_view(e.extensionName) == "VK_KHR_get_physical_device_properties2") {
+      inst_exts.push_back("VK_KHR_get_physical_device_properties2");
+    }
+  }
+
   VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  if (has_portability_enum) {
+#if defined(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR)
+    ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#else
+    ici.flags |= 0x00000001u;
+#endif
+  }
   ici.pApplicationInfo = &app;
+  ici.enabledExtensionCount = static_cast<std::uint32_t>(inst_exts.size());
+  ici.ppEnabledExtensionNames = inst_exts.data();
   if (vkCreateInstance(&ici, nullptr, &impl_->instance) != VK_SUCCESS) return false;
 
   std::uint32_t pcnt = 0;
@@ -753,10 +794,24 @@ bool VulkanRoiComputeDispatcher::initialize_standalone(const std::string& spv_di
   VkPhysicalDeviceVulkan11Features en_v11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
   en_v11.samplerYcbcrConversion = has_ycbcr ? VK_TRUE : VK_FALSE;
 
+  std::uint32_t dev_ext_cnt = 0;
+  vkEnumerateDeviceExtensionProperties(impl_->phys, nullptr, &dev_ext_cnt, nullptr);
+  std::vector<VkExtensionProperties> avail_dev_exts(dev_ext_cnt);
+  vkEnumerateDeviceExtensionProperties(impl_->phys, nullptr, &dev_ext_cnt, avail_dev_exts.data());
+  std::vector<const char*> dev_exts;
+  for (const auto& e : avail_dev_exts) {
+    if (std::string_view(e.extensionName) == "VK_KHR_portability_subset") {
+      dev_exts.push_back("VK_KHR_portability_subset");
+      break;
+    }
+  }
+
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = &en_v11;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &dqci;
+  dci.enabledExtensionCount = static_cast<std::uint32_t>(dev_exts.size());
+  dci.ppEnabledExtensionNames = dev_exts.data();
   if (vkCreateDevice(impl_->phys, &dci, nullptr, &impl_->dev) != VK_SUCCESS) return false;
 
   vkGetDeviceQueue(impl_->dev, static_cast<std::uint32_t>(impl_->qf_idx), 0, &impl_->queue);

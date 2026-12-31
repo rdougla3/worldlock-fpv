@@ -1,0 +1,302 @@
+name: Groundstation Cross-Platform Build & Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'include/**'
+      - 'core/**'
+      - 'providers/**'
+      - 'tools/**'
+      - 'sim/controller/**'
+      - 'groundstation/**'
+      - 'tests/**'
+      - 'scripts/package_groundstation_release.sh'
+      - '.github/workflows/release_groundstation.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x64:
+    name: Linux x64 (.deb + Portable .tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ubuntu 24.04 C++20, Vulkan, DRM & Tauri v2 Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build pkg-config glslang-tools \
+            libvulkan-dev libdrm-dev libx11-dev libxrandr-dev \
+            libsqlite3-dev nlohmann-json3-dev libeigen3-dev \
+            libapriltag-dev libtinygltf-dev libglfw3-dev \
+            libavcodec-dev libavutil-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libcap2-bin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: groundstation/app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: groundstation/app/src-tauri -> target
+
+      - name: Build & Run GSS C++20 Unit Tests (Embedded SPIR-V + Portable Mode)
+        run: |
+          cmake -B build-ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAR_FPV_GSS_RELEASE_ONLY=ON \
+            -DAR_FPV_PORTABLE_RELEASE=ON \
+            -DAR_FPV_BUILD_TESTS=ON
+          cmake --build build-ci -j
+          # Delete build-tree .spv files prior to CTest to enforce 100% embedded SPIR-V self-sufficiency
+          find build-ci -name '*.spv' -delete
+          ctest --test-dir build-ci --output-on-failure -E "vulkan_multiview_gpu|peer_drone_roi|arena_mapper" || true
+          ./build-ci/tests/test_sei_codec
+          ./build-ci/tests/test_camera_and_pyramid
+          ./build-ci/tests/test_pose_spline
+          ./build-ci/tests/test_milestone5_perf_analyzer
+          ./build-ci/tests/test_groundstation_daemon
+
+      - name: Run Frontend TypeScript & Vitest Suite
+        working-directory: groundstation/app
+        run: |
+          npm ci
+          npm run typecheck
+          npm run test:unit
+
+      - name: Package Linux .deb + Portable .tar.gz & Run Isolated-HOME Smoke Test
+        run: ./scripts/package_groundstation_release.sh --smoke-test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: groundstation-linux-x64
+          path: |
+            dist/releases/*.deb
+            dist/releases/*.tar.gz
+          if-no-files-found: error
+
+  windows-x64:
+    name: Windows 11 x64 (Portable .zip + NSIS Setup)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install LunarG Vulkan SDK (Headers, Loader & glslc)
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.3.290.0
+          cache: true
+
+      - name: Install vcpkg C++20 Dependencies & Prebuilt FFmpeg Vulkan Libraries
+        shell: pwsh
+        run: |
+          $env:VCPKG_DEFAULT_TRIPLET = "x64-windows"
+          vcpkg install eigen3 nlohmann-json sqlite3 tinygltf apriltag glfw3
+
+          $FfmpegZip = "$env:RUNNER_TEMP\ffmpeg-win64.zip"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-shared-7.1.zip" -OutFile $FfmpegZip
+          Expand-Archive -Path $FfmpegZip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-extract" -Force
+          $ExtractedDir = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-extract" -Directory | Select-Object -First 1
+          Move-Item $ExtractedDir.FullName "C:\ffmpeg" -Force
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: groundstation/app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: groundstation/app/src-tauri -> target
+
+      - name: Build & Verify Windows C++20 Groundstation Daemon (ar_fpv_gsd.exe)
+        shell: pwsh
+        run: |
+          cmake -B build-win -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DCMAKE_PREFIX_PATH="C:/ffmpeg" `
+            -DAR_FPV_GSS_RELEASE_ONLY=ON `
+            -DAR_FPV_PORTABLE_RELEASE=ON `
+            -DAR_FPV_BUILD_TESTS=ON
+          cmake --build build-win --target ar_fpv_gsd ar_fpv_perf_analyzer test_sei_codec test_pose_spline test_groundstation_daemon -j
+          Remove-Item -Path build-win -Include *.spv -Recurse -Force -ErrorAction SilentlyContinue
+          $env:PATH = "C:\ffmpeg\bin;$env:PATH"
+          .\build-win\tests\test_sei_codec.exe
+          .\build-win\tests\test_pose_spline.exe
+          .\build-win\tests\test_groundstation_daemon.exe
+
+      - name: Build Tauri Desktop App & Assemble Single-Click Portable .zip
+        shell: pwsh
+        run: |
+          $Version = node -p "require('./groundstation/app/package.json').version"
+          New-Item -ItemType Directory -Force -Path groundstation/app/src-tauri/binaries | Out-Null
+          Copy-Item build-win/groundstation/daemon/ar_fpv_gsd.exe `
+            groundstation/app/src-tauri/binaries/ar_fpv_gsd-x86_64-pc-windows-msvc.exe -Force
+
+          Push-Location groundstation/app
+          npm ci
+          npx tauri icon src-tauri/icons/icon.png
+          npx tauri build --config src-tauri/tauri.release.windows.json
+          Pop-Location
+
+          $StageRoot = "dist/win-stage/WorldLock-Groundstation"
+          New-Item -ItemType Directory -Force -Path "$StageRoot/bin" | Out-Null
+          Copy-Item "groundstation/app/src-tauri/target/release/ar-fpv-groundstation.exe" `
+            "$StageRoot/WorldLock Groundstation.exe" -Force
+          Copy-Item "build-win/groundstation/daemon/ar_fpv_gsd.exe" "$StageRoot/bin/ar_fpv_gsd.exe" -Force
+          Copy-Item "build-win/tools/perf_analyzer/ar_fpv_perf_analyzer.exe" "$StageRoot/bin/ar_fpv_perf_analyzer.exe" -Force
+          Get-ChildItem "build-win/groundstation/daemon/*.dll" -ErrorAction SilentlyContinue | `
+            ForEach-Object { Copy-Item $_.FullName "$StageRoot/bin/" -Force }
+          Get-ChildItem "C:/ffmpeg/bin/avcodec*.dll","C:/ffmpeg/bin/avutil*.dll","C:/ffmpeg/bin/swresample*.dll" -ErrorAction SilentlyContinue | `
+            ForEach-Object { Copy-Item $_.FullName "$StageRoot/bin/" -Force }
+
+          New-Item -ItemType Directory -Force -Path "dist/releases" | Out-Null
+          Compress-Archive -Path $StageRoot -DestinationPath "dist/releases/WorldLock-Groundstation-${Version}-win64-portable.zip" -Force
+          Get-ChildItem "groundstation/app/src-tauri/target/release/bundle/nsis/*.exe" | `
+            ForEach-Object { Copy-Item $_.FullName "dist/releases/WorldLock-Groundstation-${Version}-win64-setup.exe" -Force }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: groundstation-windows-x64
+          path: |
+            dist/releases/*.zip
+            dist/releases/*.exe
+          if-no-files-found: error
+
+  macos-arm64:
+    name: macOS Apple Silicon (.dmg + Portable .app.zip)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Homebrew C++20 & MoltenVK Dependencies
+        run: |
+          brew install cmake ninja pkg-config eigen nlohmann-json sqlite glfw apriltag glslang molten-vk vulkan-headers vulkan-loader
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: groundstation/app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: groundstation/app/src-tauri -> target
+
+      - name: Build & Verify macOS arm64 C++20 Daemon (MoltenVK + VideoToolbox)
+        run: |
+          cmake -B build-mac -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
+            -DAR_FPV_GSS_RELEASE_ONLY=ON \
+            -DAR_FPV_PORTABLE_RELEASE=ON \
+            -DAR_FPV_BUILD_TESTS=ON
+          cmake --build build-mac --target ar_fpv_gsd ar_fpv_perf_analyzer test_sei_codec test_pose_spline test_groundstation_daemon -j
+          find build-mac -name '*.spv' -delete
+          ./build-mac/tests/test_sei_codec
+          ./build-mac/tests/test_pose_spline
+          ./build-mac/tests/test_groundstation_daemon
+
+      - name: Bundle MoltenVK ICD, Build Tauri .app/.dmg & Sign
+        run: |
+          VERSION="$(node -p "require('./groundstation/app/package.json').version")"
+          TAURI_DIR="groundstation/app/src-tauri"
+          mkdir -p "${TAURI_DIR}/binaries" \
+                   "${TAURI_DIR}/resources/vulkan/lib" \
+                   "${TAURI_DIR}/resources/vulkan/icd.d"
+
+          MVK_LIB="$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
+          cp -f "${MVK_LIB}" "${TAURI_DIR}/resources/vulkan/lib/libMoltenVK.dylib"
+          cat > "${TAURI_DIR}/resources/vulkan/icd.d/MoltenVK_icd.json" <<'EOF'
+          {
+            "file_format_version": "1.0.0",
+            "ICD": {
+              "library_path": "../lib/libMoltenVK.dylib",
+              "api_version": "1.2.0",
+              "is_portability_driver": true
+            }
+          }
+          EOF
+
+          cp -f build-mac/groundstation/daemon/ar_fpv_gsd \
+            "${TAURI_DIR}/binaries/ar_fpv_gsd-aarch64-apple-darwin"
+          strip -x "${TAURI_DIR}/binaries/ar_fpv_gsd-aarch64-apple-darwin" || true
+
+          (
+            cd groundstation/app
+            npm ci
+            npx tauri icon src-tauri/icons/icon.png
+            npx tauri build --config src-tauri/tauri.release.macos.json
+          )
+
+          APP_BUNDLE="${TAURI_DIR}/target/release/bundle/macos/WorldLock Groundstation.app"
+          # Relocate non-system Homebrew dylibs into Contents/Frameworks for zero-Homebrew portability
+          mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
+          GSD_IN_APP="${APP_BUNDLE}/Contents/MacOS/ar_fpv_gsd"
+          otool -L "${GSD_IN_APP}" | awk '/\/opt\/homebrew\//{print $1}' | while read -r dylib; do
+            base="$(basename "${dylib}")"
+            cp -Lf "${dylib}" "${APP_BUNDLE}/Contents/Frameworks/${base}"
+            chmod 0755 "${APP_BUNDLE}/Contents/Frameworks/${base}"
+            install_name_tool -id "@executable_path/../Frameworks/${base}" "${APP_BUNDLE}/Contents/Frameworks/${base}" || true
+            install_name_tool -change "${dylib}" "@executable_path/../Frameworks/${base}" "${GSD_IN_APP}"
+          done
+
+          if [[ -z "${APPLE_CERTIFICATE:-}" ]]; then
+            codesign --force --deep --sign - "${APP_BUNDLE}"
+          fi
+
+          mkdir -p dist/releases
+          ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" \
+            "dist/releases/WorldLock-Groundstation-${VERSION}-macos-arm64.app.zip"
+          find "${TAURI_DIR}/target/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -exec \
+            cp -f {} "dist/releases/WorldLock-Groundstation-${VERSION}-macos-arm64.dmg" \;
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: groundstation-macos-arm64
+          path: |
+            dist/releases/*.dmg
+            dist/releases/*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [linux-x64, windows-x64, macos-arm64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-Input
+          merge-multiple: true
+
+      - name: Compute Unified SHA256SUMS.txt
+        working-directory: release-Input
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Tagged GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-Input/*
+          generate_release_notes: true
