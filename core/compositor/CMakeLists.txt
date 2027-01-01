@@ -23,7 +23,12 @@ if(AR_FPV_ENABLE_VULKAN)
     shaders/multiview_depth_ar.vert
     shaders/multiview_depth_ar.frag
     shaders/fullscreen_ray_lut.vert
+    shaders/ray_lut_ar_extract.frag
+    shaders/bloom_downsample.frag
+    shaders/bloom_upsample.frag
     shaders/fullscreen_ray_lut.frag
+    shaders/screen_space_hud.vert
+    shaders/screen_space_hud.frag
   )
   set(AR_FPV_SPV_OUTPUTS "")
   foreach(SHADER_REL ${AR_FPV_SHADERS})
@@ -56,7 +61,12 @@ if(AR_FPV_ENABLE_VULKAN)
       "mv_vert=multiview_depth_ar.vert.spv=${CMAKE_CURRENT_BINARY_DIR}/multiview_depth_ar.vert.spv"
       "mv_frag=multiview_depth_ar.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/multiview_depth_ar.frag.spv"
       "lut_vert=fullscreen_ray_lut.vert.spv=${CMAKE_CURRENT_BINARY_DIR}/fullscreen_ray_lut.vert.spv"
+      "ar_extract_frag=ray_lut_ar_extract.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/ray_lut_ar_extract.frag.spv"
+      "bloom_down_frag=bloom_downsample.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/bloom_downsample.frag.spv"
+      "bloom_up_frag=bloom_upsample.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/bloom_upsample.frag.spv"
       "lut_frag=fullscreen_ray_lut.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/fullscreen_ray_lut.frag.spv"
+      "hud_vert=screen_space_hud.vert.spv=${CMAKE_CURRENT_BINARY_DIR}/screen_space_hud.vert.spv"
+      "hud_frag=screen_space_hud.frag.spv=${CMAKE_CURRENT_BINARY_DIR}/screen_space_hud.frag.spv"
     )
     string(JOIN "," AR_FPV_COMP_SPECS_CSV ${AR_FPV_COMP_SPECS})
     add_custom_command(

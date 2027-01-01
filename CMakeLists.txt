@@ -92,6 +92,7 @@ add_subdirectory(core/camera_models)
 add_subdirectory(core/pose_buffer)
 add_subdirectory(core/compositor)
 add_subdirectory(core/peer_tracker)
+add_subdirectory(core/visual_design)
 
 # Pluggable providers
 add_subdirectory(providers/occlusion_static)
@@ -106,6 +107,7 @@ add_subdirectory(sim/grader)
 add_subdirectory(tools/pad_calibrator)
 add_subdirectory(tools/perf_analyzer)
 add_subdirectory(tools/arena_mapper)
+add_subdirectory(tools/visual_showcase)
 
 if(NOT AR_FPV_GSS_RELEASE_ONLY)
   add_subdirectory(air/capture_stamper)

@@ -61,6 +61,9 @@ class VulkanMultiviewPipeline {
   void unlock_queue() const;
 
   // Milestone 1 standalone RGBA8 render + host readback path.
+  // Optional `xray_translucent_ar_triangles_enu` renders strictly behind `.glb` static obstacles
+  // (`VK_COMPARE_OP_GREATER`, `depthWrite=FALSE`) for explicit gameplay states (e.g. map-reveal),
+  // and `screen_space_hud_triangles_uv` composites crisp 2D peripheral/HUD geometry post-LUT.
   bool render_and_readback_rgba8(
       const Sophus::SE3d& T_world_cam,
       std::span<const std::uint8_t> raw_bg_rgba8,
@@ -69,7 +72,9 @@ class VulkanMultiviewPipeline {
       float ar_global_opacity,
       std::vector<std::uint8_t>& out_composited_rgba8,
       VulkanRenderMetrics* out_metrics = nullptr,
-      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu = {});
+      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu = {},
+      std::span<const ColoredVertexEnu> xray_translucent_ar_triangles_enu = {},
+      std::span<const ScreenSpaceVertexUv> screen_space_hud_triangles_uv = {});
 
   // Milestone 2+ Zero-Copy NV12 (VK_FORMAT_G8_B8R8_2PLANE_420_UNORM via VkSamplerYcbcrConversion
   // ITU-R BT.709) render path directly over a decoded Vulkan Video VkImage + timeline semaphore.
@@ -84,7 +89,9 @@ class VulkanMultiviewPipeline {
       float ar_global_opacity,
       std::vector<std::uint8_t>* out_composited_rgba8 = nullptr,
       VulkanRenderMetrics* out_metrics = nullptr,
-      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu = {});
+      std::span<const ColoredVertexEnu> translucent_ar_triangles_enu = {},
+      std::span<const ColoredVertexEnu> xray_translucent_ar_triangles_enu = {},
+      std::span<const ScreenSpaceVertexUv> screen_space_hud_triangles_uv = {});
 
   [[nodiscard]] std::string device_name() const;
 

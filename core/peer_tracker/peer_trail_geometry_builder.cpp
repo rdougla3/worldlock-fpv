@@ -233,7 +233,8 @@ void RibbonTrailOverlayEffect::emit_quads(
 
       Eigen::Vector3d side = tang.cross(v_ray);
       const double snorm = side.norm();
-      if (snorm > 1e-5) {
+      const double sin_view = snorm / std::max(dist_m, 1e-4);
+      if (snorm > 1e-5 && sin_view >= 0.16) {
         side /= snorm;
         if (has_prev_side && side.dot(prev_side) < 0.0) {
           side = -side;
@@ -246,7 +247,14 @@ void RibbonTrailOverlayEffect::emit_quads(
           }
         }
       } else if (has_prev_side) {
-        side = prev_side;
+        // Near-collinear view down the wake axis: parallel-transport prev_side orthogonal to tang
+        // so tiny lateral camera jitter never whips a wide tail ring 180 deg across the sky.
+        Eigen::Vector3d ortho = prev_side - prev_side.dot(tang) * tang;
+        if (ortho.squaredNorm() > 1e-6) {
+          side = ortho.normalized();
+        } else {
+          side = prev_side;
+        }
       } else {
         const Eigen::Vector3d fallback_up =
             (std::fabs(tang.z()) < 0.9) ? Eigen::Vector3d::UnitZ() : Eigen::Vector3d::UnitY();
@@ -259,9 +267,12 @@ void RibbonTrailOverlayEffect::emit_quads(
       const float wake_expand = std::pow(u, 0.52f);
       const float full_width_m =
           std::max(0.008f, cfg.trail_head_width_m + (cfg.trail_tail_width_m - cfg.trail_head_width_m) * wake_expand);
-      const float hw = 0.5f * full_width_m;
+      // Cap projected angular subtense & part vapor smoothly when ego flies through historical wake
+      const float max_proj_hw = static_cast<float>(dist_m) * 0.22f;
+      const float hw = std::min(0.5f * full_width_m, std::max(0.02f, max_proj_hw));
+      const float near_cam_fade = smoothstep_f(0.45f, 1.90f, static_cast<float>(dist_m));
       const float density = std::pow(std::max(0.0f, 1.0f - u), 1.70f);
-      const float a_center = cfg.trail_max_alpha * density;
+      const float a_center = cfg.trail_max_alpha * density * near_cam_fade;
 
       SplineRing ring{};
       ring.center_enu = pk;
@@ -287,6 +298,7 @@ void RibbonTrailOverlayEffect::emit_quads(
       const auto& r0 = rings[r];
       const auto& r1 = rings[r + 1u];
       if (r0.center_alpha < 0.003f && r1.center_alpha < 0.003f) continue;
+      if ((r1.center_enu - r0.center_enu).squaredNorm() > 4.0) continue;
       const double seg_dist = 0.5 * (r0.dist_cam_m + r1.dist_cam_m);
 
       for (int j = 0; j + 1 < kRingVerts; ++j) {

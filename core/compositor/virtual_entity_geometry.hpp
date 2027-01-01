@@ -16,6 +16,13 @@ struct ColoredVertexEnu {
   Eigen::Vector4f rgba{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
+// Post-distortion 2D screen-space overlay vertex in normalized display UV [0, 1] x [0, 1]
+// ((0,0) = top-left, (1,1) = bottom-right), composited after the Kannala-Brandt ray-LUT pass.
+struct ScreenSpaceVertexUv {
+  Eigen::Vector2f uv_norm = Eigen::Vector2f::Zero();
+  Eigen::Vector4f rgba{1.0f, 1.0f, 1.0f, 1.0f};
+};
+
 // Exposure-locked perceptual slip-masking animation modes.
 // Always evaluated deterministically at FramePoseHeader::t_exp_mid_us (never host render wall-clock).
 enum class EntityAnimationMode : std::uint8_t {

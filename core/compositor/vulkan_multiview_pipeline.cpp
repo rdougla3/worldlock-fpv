@@ -32,11 +32,26 @@ struct alignas(16) CompositeParamsStd140 {
   float z_far_m = 500.0f;
   float ar_global_opacity = 1.0f;
   float feather_depth_jump_m = 0.25f;
-  float pad0 = 0.0f;
-  float pad1 = 0.0f;
+  float bloom_intensity = 0.36f;
+  float core_white_desat = 0.85f;
   float pad2 = 0.0f;
 };
 static_assert(sizeof(CompositeParamsStd140) == 288);
+
+struct BloomDownPush {
+  float inv_src_size[2];
+  float threshold;
+  float soft_knee;
+  std::int32_t is_first_mip;
+};
+static_assert(sizeof(BloomDownPush) == 20);
+
+struct BloomUpPush {
+  float radius_uv[2];
+  float blend_weight;
+  float pad0;
+};
+static_assert(sizeof(BloomUpPush) == 16);
 
 struct GpuVertex {
   float pos[3];
@@ -97,10 +112,16 @@ struct VulkanMultiviewPipeline::Impl {
     VkDeviceSize size = 0;
   };
 
+  static constexpr std::size_t kBloomMips = 4;
+
   ImageAlloc mv_msaa_color{};
   ImageAlloc mv_msaa_depth{};
   ImageAlloc mv_color{};
   ImageAlloc mv_depth{};
+  ImageAlloc ar_fisheye_hdr{};
+  std::array<ImageAlloc, kBloomMips> bloom_mips{};
+  std::array<std::uint32_t, kBloomMips> bloom_w{};
+  std::array<std::uint32_t, kBloomMips> bloom_h{};
   ImageAlloc raw_video{};
   ImageAlloc ray_lut{};
   ImageAlloc out_color{};
@@ -118,11 +139,31 @@ struct VulkanMultiviewPipeline::Impl {
   VkDescriptorSetLayout mv_dsl = VK_NULL_HANDLE;
   VkPipelineLayout mv_pipe_layout = VK_NULL_HANDLE;
   VkPipeline mv_occ_pipe = VK_NULL_HANDLE;
+  VkPipeline mv_xray_translucent_pipe = VK_NULL_HANDLE;
   VkPipeline mv_ar_pipe = VK_NULL_HANDLE;
   VkPipeline mv_translucent_ar_pipe = VK_NULL_HANDLE;
 
+  // Post-LUT FP16 HDR AR Extraction + 4-Mip Dual-Kawase Optical Bloom Passes
+  VkRenderPass ar_extract_rp = VK_NULL_HANDLE;
+  VkFramebuffer ar_extract_fb = VK_NULL_HANDLE;
+  VkDescriptorSetLayout ar_extract_dsl = VK_NULL_HANDLE;
+  VkPipelineLayout ar_extract_pipe_layout = VK_NULL_HANDLE;
+  VkPipeline ar_extract_pipe = VK_NULL_HANDLE;
+
+  VkRenderPass bloom_down_rp = VK_NULL_HANDLE;
+  VkRenderPass bloom_up_rp = VK_NULL_HANDLE;
+  std::array<VkFramebuffer, kBloomMips> bloom_down_fbs{};
+  std::array<VkFramebuffer, kBloomMips - 1> bloom_up_fbs{};
+  VkDescriptorSetLayout bloom_dsl = VK_NULL_HANDLE;
+  VkPipelineLayout bloom_down_pipe_layout = VK_NULL_HANDLE;
+  VkPipeline bloom_down_pipe = VK_NULL_HANDLE;
+  VkPipelineLayout bloom_up_pipe_layout = VK_NULL_HANDLE;
+  VkPipeline bloom_up_pipe = VK_NULL_HANDLE;
+
   VkRenderPass comp_render_pass = VK_NULL_HANDLE;
   VkFramebuffer comp_fb = VK_NULL_HANDLE;
+  VkPipelineLayout comp_hud_pipe_layout = VK_NULL_HANDLE;
+  VkPipeline comp_hud_pipe = VK_NULL_HANDLE;
 
   // RGBA8 raw background composite pipeline
   VkDescriptorSetLayout comp_dsl = VK_NULL_HANDLE;
@@ -139,6 +180,9 @@ struct VulkanMultiviewPipeline::Impl {
 
   VkDescriptorPool desc_pool = VK_NULL_HANDLE;
   VkDescriptorSet mv_ds = VK_NULL_HANDLE;
+  VkDescriptorSet ar_extract_ds = VK_NULL_HANDLE;
+  VkDescriptorSet bloom_src_hdr_ds = VK_NULL_HANDLE;
+  std::array<VkDescriptorSet, kBloomMips> bloom_mip_ds{};
   VkDescriptorSet comp_ds = VK_NULL_HANDLE;
   VkDescriptorSet comp_ds_nv12 = VK_NULL_HANDLE;
   VkDescriptorSet comp_ds_nv12_full = VK_NULL_HANDLE;
@@ -340,11 +384,15 @@ struct VulkanMultiviewPipeline::Impl {
   void upload_ubos_and_vertices(
       const Sophus::SE3d& T_world_cam,
       std::span<const Eigen::Vector3f> occlusion_triangles_enu,
+      std::span<const ColoredVertexEnu> xray_translucent_ar_triangles_enu,
       std::span<const ColoredVertexEnu> virtual_ar_triangles_enu,
       std::span<const ColoredVertexEnu> translucent_ar_triangles_enu,
+      std::span<const ScreenSpaceVertexUv> screen_space_hud_triangles_uv,
       float ar_global_opacity,
+      std::uint32_t& out_xray_first_vert,
       std::uint32_t& out_ar_first_vert,
-      std::uint32_t& out_trans_first_vert) {
+      std::uint32_t& out_trans_first_vert,
+      std::uint32_t& out_hud_first_vert) {
     ArCompositorEngine helper(pyr);
     MultiviewUboStd140 mv_data{};
     mv_data.view_proj = helper.compute_multiview_vp_matrices(T_world_cam);
@@ -362,12 +410,20 @@ struct VulkanMultiviewPipeline::Impl {
     cp_data.z_far_m = pyr.z_far_m;
     cp_data.ar_global_opacity = ar_global_opacity;
     cp_data.feather_depth_jump_m = 0.25f;
+    cp_data.bloom_intensity = 0.36f;
+    cp_data.core_white_desat = 0.85f;
     std::memcpy(comp_ubo.mapped, &cp_data, sizeof(cp_data));
 
     auto* vdst = static_cast<GpuVertex*>(vbo.mapped);
     std::size_t v_idx = 0;
     for (const Eigen::Vector3f& p : occlusion_triangles_enu) {
       vdst[v_idx++] = {{p.x(), p.y(), p.z()}, {0.0f, 0.0f, 0.0f, 0.0f}};
+    }
+    out_xray_first_vert = static_cast<std::uint32_t>(v_idx);
+    for (const ColoredVertexEnu& cv : xray_translucent_ar_triangles_enu) {
+      vdst[v_idx++] = {
+          {cv.pos_enu_m.x(), cv.pos_enu_m.y(), cv.pos_enu_m.z()},
+          {cv.rgba.x(), cv.rgba.y(), cv.rgba.z(), cv.rgba.w()}};
     }
     out_ar_first_vert = static_cast<std::uint32_t>(v_idx);
     for (const ColoredVertexEnu& cv : virtual_ar_triangles_enu) {
@@ -381,14 +437,24 @@ struct VulkanMultiviewPipeline::Impl {
           {cv.pos_enu_m.x(), cv.pos_enu_m.y(), cv.pos_enu_m.z()},
           {cv.rgba.x(), cv.rgba.y(), cv.rgba.z(), cv.rgba.w()}};
     }
+    out_hud_first_vert = static_cast<std::uint32_t>(v_idx);
+    for (const ScreenSpaceVertexUv& sv : screen_space_hud_triangles_uv) {
+      vdst[v_idx++] = {
+          {sv.uv_norm.x(), sv.uv_norm.y(), 0.0f},
+          {sv.rgba.x(), sv.rgba.y(), sv.rgba.z(), sv.rgba.w()}};
+    }
   }
 
   void record_multiview_and_composite_passes(
       std::size_t occ_vert_count,
+      std::size_t xray_vert_count,
+      std::uint32_t xray_first_vert,
       std::size_t ar_vert_count,
       std::uint32_t ar_first_vert,
       std::size_t trans_vert_count,
       std::uint32_t trans_first_vert,
+      std::size_t hud_vert_count,
+      std::uint32_t hud_first_vert,
       VkPipeline active_comp_pipe,
       VkPipelineLayout active_comp_layout,
       VkDescriptorSet active_comp_ds) {
@@ -416,6 +482,10 @@ struct VulkanMultiviewPipeline::Impl {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mv_occ_pipe);
       vkCmdDraw(cmd, static_cast<std::uint32_t>(occ_vert_count), 1, 0, 0);
     }
+    if (xray_vert_count > 0) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mv_xray_translucent_pipe);
+      vkCmdDraw(cmd, static_cast<std::uint32_t>(xray_vert_count), 1, xray_first_vert, 0);
+    }
     if (ar_vert_count > 0) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mv_ar_pipe);
       vkCmdDraw(cmd, static_cast<std::uint32_t>(ar_vert_count), 1, ar_first_vert, 0);
@@ -428,6 +498,87 @@ struct VulkanMultiviewPipeline::Impl {
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
 
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, query_pool, 2);
+
+    // 2A. Ray-LUT Unprojection & Occlusion-Feathered FP16 HDR AR Extraction
+    VkRenderPassBeginInfo ex_rpbi{};
+    ex_rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    ex_rpbi.renderPass = ar_extract_rp;
+    ex_rpbi.framebuffer = ar_extract_fb;
+    ex_rpbi.renderArea = {{0, 0}, {intr.width, intr.height}};
+    vkCmdBeginRenderPass(cmd, &ex_rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ar_extract_pipe);
+    vkCmdBindDescriptorSets(
+        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ar_extract_pipe_layout, 0, 1, &ar_extract_ds, 0, nullptr);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    // 2B. 4-Mip Dual-Kawase Optical Bloom Downsample Pyramid (Threshold > 1.02 + 13-tap Jimenez filter)
+    for (std::size_t i = 0; i < kBloomMips; ++i) {
+      VkRenderPassBeginInfo bd_rpbi{};
+      bd_rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+      bd_rpbi.renderPass = bloom_down_rp;
+      bd_rpbi.framebuffer = bloom_down_fbs[i];
+      bd_rpbi.renderArea = {{0, 0}, {bloom_w[i], bloom_h[i]}};
+      vkCmdBeginRenderPass(cmd, &bd_rpbi, VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_down_pipe);
+
+      VkViewport vp{0.0f, 0.0f, static_cast<float>(bloom_w[i]), static_cast<float>(bloom_h[i]), 0.0f, 1.0f};
+      VkRect2D sc{{0, 0}, {bloom_w[i], bloom_h[i]}};
+      vkCmdSetViewport(cmd, 0, 1, &vp);
+      vkCmdSetScissor(cmd, 0, 1, &sc);
+
+      VkDescriptorSet src_ds = (i == 0) ? bloom_src_hdr_ds : bloom_mip_ds[i - 1];
+      const std::uint32_t src_w = (i == 0) ? intr.width : bloom_w[i - 1];
+      const std::uint32_t src_h = (i == 0) ? intr.height : bloom_h[i - 1];
+      vkCmdBindDescriptorSets(
+          cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_down_pipe_layout, 0, 1, &src_ds, 0, nullptr);
+
+      BloomDownPush pc{};
+      pc.inv_src_size[0] = 1.0f / static_cast<float>(src_w);
+      pc.inv_src_size[1] = 1.0f / static_cast<float>(src_h);
+      pc.threshold = 1.02f;
+      pc.soft_knee = 0.35f;
+      pc.is_first_mip = (i == 0) ? 1 : 0;
+      vkCmdPushConstants(
+          cmd, bloom_down_pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+      vkCmdDraw(cmd, 3, 1, 0, 0);
+      vkCmdEndRenderPass(cmd);
+    }
+
+    // 2C. 9-Tap Tent Filter Additive Upsample Chain (mip[3] -> mip[2] -> mip[1] -> mip[0])
+    constexpr std::array<float, 3> kUpWeights = {0.85f, 0.78f, 0.72f};  // indexed by dst mip 0, 1, 2
+    constexpr std::array<float, 3> kUpRadii = {1.15f, 1.25f, 1.35f};
+    for (int dst_i = static_cast<int>(kBloomMips) - 2; dst_i >= 0; --dst_i) {
+      const auto di = static_cast<std::size_t>(dst_i);
+      const auto si = di + 1u;
+      VkRenderPassBeginInfo bu_rpbi{};
+      bu_rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+      bu_rpbi.renderPass = bloom_up_rp;
+      bu_rpbi.framebuffer = bloom_up_fbs[di];
+      bu_rpbi.renderArea = {{0, 0}, {bloom_w[di], bloom_h[di]}};
+      vkCmdBeginRenderPass(cmd, &bu_rpbi, VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_up_pipe);
+
+      VkViewport vp{0.0f, 0.0f, static_cast<float>(bloom_w[di]), static_cast<float>(bloom_h[di]), 0.0f, 1.0f};
+      VkRect2D sc{{0, 0}, {bloom_w[di], bloom_h[di]}};
+      vkCmdSetViewport(cmd, 0, 1, &vp);
+      vkCmdSetScissor(cmd, 0, 1, &sc);
+
+      vkCmdBindDescriptorSets(
+          cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloom_up_pipe_layout, 0, 1, &bloom_mip_ds[si], 0, nullptr);
+
+      BloomUpPush pc{};
+      pc.radius_uv[0] = kUpRadii[di] / static_cast<float>(bloom_w[si]);
+      pc.radius_uv[1] = kUpRadii[di] / static_cast<float>(bloom_h[si]);
+      pc.blend_weight = kUpWeights[di];
+      pc.pad0 = 0.0f;
+      vkCmdPushConstants(
+          cmd, bloom_up_pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+      vkCmdDraw(cmd, 3, 1, 0, 0);
+      vkCmdEndRenderPass(cmd);
+    }
+
+    // 2D. Final Camera Video + HDR AR + Optical Bloom Sensor Tone-Map + Crisp 2D Vector HUD
     VkRenderPassBeginInfo cp_rpbi{};
     cp_rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     cp_rpbi.renderPass = comp_render_pass;
@@ -438,6 +589,12 @@ struct VulkanMultiviewPipeline::Impl {
     vkCmdBindDescriptorSets(
         cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, active_comp_layout, 0, 1, &active_comp_ds, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+    if (hud_vert_count > 0 && comp_hud_pipe != VK_NULL_HANDLE) {
+      VkDeviceSize hud_off = 0;
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, comp_hud_pipe);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &vbo.buf, &hud_off);
+      vkCmdDraw(cmd, static_cast<std::uint32_t>(hud_vert_count), 1, hud_first_vert, 0);
+    }
     vkCmdEndRenderPass(cmd);
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 3);
   }
@@ -471,17 +628,42 @@ struct VulkanMultiviewPipeline::Impl {
       destroy_image(mv_msaa_depth);
       destroy_image(mv_color);
       destroy_image(mv_depth);
+      destroy_image(ar_fisheye_hdr);
+      for (auto& bm : bloom_mips) {
+        destroy_image(bm);
+      }
       destroy_image(raw_video);
       destroy_image(ray_lut);
       destroy_image(out_color);
       if (desc_pool) vkDestroyDescriptorPool(dev, desc_pool, nullptr);
       if (mv_occ_pipe) vkDestroyPipeline(dev, mv_occ_pipe, nullptr);
+      if (mv_xray_translucent_pipe) vkDestroyPipeline(dev, mv_xray_translucent_pipe, nullptr);
       if (mv_ar_pipe) vkDestroyPipeline(dev, mv_ar_pipe, nullptr);
       if (mv_translucent_ar_pipe) vkDestroyPipeline(dev, mv_translucent_ar_pipe, nullptr);
       if (mv_pipe_layout) vkDestroyPipelineLayout(dev, mv_pipe_layout, nullptr);
       if (mv_dsl) vkDestroyDescriptorSetLayout(dev, mv_dsl, nullptr);
       if (mv_fb) vkDestroyFramebuffer(dev, mv_fb, nullptr);
       if (mv_render_pass) vkDestroyRenderPass(dev, mv_render_pass, nullptr);
+      if (ar_extract_pipe) vkDestroyPipeline(dev, ar_extract_pipe, nullptr);
+      if (ar_extract_pipe_layout) vkDestroyPipelineLayout(dev, ar_extract_pipe_layout, nullptr);
+      if (ar_extract_dsl) vkDestroyDescriptorSetLayout(dev, ar_extract_dsl, nullptr);
+      if (ar_extract_fb) vkDestroyFramebuffer(dev, ar_extract_fb, nullptr);
+      if (ar_extract_rp) vkDestroyRenderPass(dev, ar_extract_rp, nullptr);
+      if (bloom_down_pipe) vkDestroyPipeline(dev, bloom_down_pipe, nullptr);
+      if (bloom_down_pipe_layout) vkDestroyPipelineLayout(dev, bloom_down_pipe_layout, nullptr);
+      if (bloom_up_pipe) vkDestroyPipeline(dev, bloom_up_pipe, nullptr);
+      if (bloom_up_pipe_layout) vkDestroyPipelineLayout(dev, bloom_up_pipe_layout, nullptr);
+      if (bloom_dsl) vkDestroyDescriptorSetLayout(dev, bloom_dsl, nullptr);
+      for (auto& fb : bloom_down_fbs) {
+        if (fb) vkDestroyFramebuffer(dev, fb, nullptr);
+      }
+      for (auto& fb : bloom_up_fbs) {
+        if (fb) vkDestroyFramebuffer(dev, fb, nullptr);
+      }
+      if (bloom_down_rp) vkDestroyRenderPass(dev, bloom_down_rp, nullptr);
+      if (bloom_up_rp) vkDestroyRenderPass(dev, bloom_up_rp, nullptr);
+      if (comp_hud_pipe) vkDestroyPipeline(dev, comp_hud_pipe, nullptr);
+      if (comp_hud_pipe_layout) vkDestroyPipelineLayout(dev, comp_hud_pipe_layout, nullptr);
       if (comp_pipe) vkDestroyPipeline(dev, comp_pipe, nullptr);
       if (comp_pipe_layout) vkDestroyPipelineLayout(dev, comp_pipe_layout, nullptr);
       if (comp_dsl) vkDestroyDescriptorSetLayout(dev, comp_dsl, nullptr);
@@ -823,11 +1005,11 @@ bool VulkanMultiviewPipeline::initialize(
     }
   }
 
-  // Allocate GPU images
+  // Allocate GPU images (FP16 HDR Multiview + Fisheye HDR + 4-Mip Dual-Kawase Bloom Pyramid)
   const std::uint32_t R = pyr_cfg.face_resolution;
   if (impl_->mv_msaa_samples > VK_SAMPLE_COUNT_1_BIT) {
     if (!impl_->create_image(
-            R, R, 4, VK_FORMAT_R8G8B8A8_UNORM,
+            R, R, 4, VK_FORMAT_R16G16B16A16_SFLOAT,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT, impl_->mv_msaa_color, impl_->mv_msaa_samples) ||
         !impl_->create_image(
@@ -838,13 +1020,17 @@ bool VulkanMultiviewPipeline::initialize(
     }
   }
   if (!impl_->create_image(
-          R, R, 4, VK_FORMAT_R8G8B8A8_UNORM,
+          R, R, 4, VK_FORMAT_R16G16B16A16_SFLOAT,
           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
           VK_IMAGE_ASPECT_COLOR_BIT, impl_->mv_color) ||
       !impl_->create_image(
           R, R, 4, VK_FORMAT_D32_SFLOAT,
           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
           VK_IMAGE_ASPECT_DEPTH_BIT, impl_->mv_depth) ||
+      !impl_->create_image(
+          intr.width, intr.height, 1, VK_FORMAT_R16G16B16A16_SFLOAT,
+          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+          VK_IMAGE_ASPECT_COLOR_BIT, impl_->ar_fisheye_hdr) ||
       !impl_->create_image(
           intr.width, intr.height, 1, VK_FORMAT_R8G8B8A8_UNORM,
           VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -858,6 +1044,16 @@ bool VulkanMultiviewPipeline::initialize(
           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
           VK_IMAGE_ASPECT_COLOR_BIT, impl_->out_color)) {
     return false;
+  }
+  for (std::size_t i = 0; i < Impl::kBloomMips; ++i) {
+    impl_->bloom_w[i] = std::max(1u, intr.width >> static_cast<std::uint32_t>(i + 1u));
+    impl_->bloom_h[i] = std::max(1u, intr.height >> static_cast<std::uint32_t>(i + 1u));
+    if (!impl_->create_image(
+            impl_->bloom_w[i], impl_->bloom_h[i], 1, VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, impl_->bloom_mips[i])) {
+      return false;
+    }
   }
 
   // Standard Samplers + Immutable NV12 ITU-R BT.709 YCbCr Conversion Sampler
@@ -1000,8 +1196,8 @@ bool VulkanMultiviewPipeline::initialize(
       a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
       a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
-    // [0] MSAA color
-    atts[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+    // [0] MSAA FP16 HDR color
+    atts[0].format = VK_FORMAT_R16G16B16A16_SFLOAT;
     atts[0].samples = impl_->mv_msaa_samples;
     atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     atts[0].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -1012,8 +1208,8 @@ bool VulkanMultiviewPipeline::initialize(
     atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    // [2] Resolved 1x sampled color
-    atts[2].format = VK_FORMAT_R8G8B8A8_UNORM;
+    // [2] Resolved 1x sampled FP16 HDR color
+    atts[2].format = VK_FORMAT_R16G16B16A16_SFLOAT;
     atts[2].samples = VK_SAMPLE_COUNT_1_BIT;
     atts[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     atts[2].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1096,7 +1292,7 @@ bool VulkanMultiviewPipeline::initialize(
     }
   } else {
     std::array<VkAttachmentDescription, 2> atts{};
-    atts[0].format = VK_FORMAT_R8G8B8A8_UNORM;
+    atts[0].format = VK_FORMAT_R16G16B16A16_SFLOAT;
     atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
     atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1168,8 +1364,97 @@ bool VulkanMultiviewPipeline::initialize(
     }
   }
 
-  // Pass 2: Fullscreen Ray-LUT Composite RenderPass
+  // Pass 2A/2B/2C: FP16 HDR AR Extract + Dual-Kawase Bloom Down/Up + Final Composite RenderPasses
   {
+    auto make_fp16_pass = [&](VkImageLayout init_layout,
+                              VkAttachmentLoadOp load_op,
+                              VkRenderPass& out_rp) -> bool {
+      VkAttachmentDescription att{};
+      att.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+      att.samples = VK_SAMPLE_COUNT_1_BIT;
+      att.loadOp = load_op;
+      att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+      att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+      att.initialLayout = init_layout;
+      att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+      VkAttachmentReference color_ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+      VkSubpassDescription sub{};
+      sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+      sub.colorAttachmentCount = 1;
+      sub.pColorAttachments = &color_ref;
+
+      std::array<VkSubpassDependency, 2> deps{};
+      deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+      deps[0].dstSubpass = 0;
+      deps[0].srcStageMask =
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+      deps[0].dstAccessMask =
+          VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+      deps[1].srcSubpass = 0;
+      deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+      deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      deps[1].dstStageMask =
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+      deps[1].dstAccessMask =
+          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+      VkRenderPassCreateInfo rpci{};
+      rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+      rpci.attachmentCount = 1;
+      rpci.pAttachments = &att;
+      rpci.subpassCount = 1;
+      rpci.pSubpasses = &sub;
+      rpci.dependencyCount = static_cast<std::uint32_t>(deps.size());
+      rpci.pDependencies = deps.data();
+      return vkCreateRenderPass(impl_->dev, &rpci, nullptr, &out_rp) == VK_SUCCESS;
+    };
+
+    if (!make_fp16_pass(VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_DONT_CARE, impl_->ar_extract_rp) ||
+        !make_fp16_pass(VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_DONT_CARE, impl_->bloom_down_rp) ||
+        !make_fp16_pass(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ATTACHMENT_LOAD_OP_LOAD, impl_->bloom_up_rp)) {
+      return false;
+    }
+
+    VkFramebufferCreateInfo ex_fbci{};
+    ex_fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    ex_fbci.renderPass = impl_->ar_extract_rp;
+    ex_fbci.attachmentCount = 1;
+    ex_fbci.pAttachments = &impl_->ar_fisheye_hdr.view;
+    ex_fbci.width = intr.width;
+    ex_fbci.height = intr.height;
+    ex_fbci.layers = 1;
+    if (vkCreateFramebuffer(impl_->dev, &ex_fbci, nullptr, &impl_->ar_extract_fb) != VK_SUCCESS) {
+      return false;
+    }
+
+    for (std::size_t i = 0; i < Impl::kBloomMips; ++i) {
+      VkFramebufferCreateInfo bd_fbci{};
+      bd_fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+      bd_fbci.renderPass = impl_->bloom_down_rp;
+      bd_fbci.attachmentCount = 1;
+      bd_fbci.pAttachments = &impl_->bloom_mips[i].view;
+      bd_fbci.width = impl_->bloom_w[i];
+      bd_fbci.height = impl_->bloom_h[i];
+      bd_fbci.layers = 1;
+      if (vkCreateFramebuffer(impl_->dev, &bd_fbci, nullptr, &impl_->bloom_down_fbs[i]) != VK_SUCCESS) {
+        return false;
+      }
+      if (i + 1u < Impl::kBloomMips) {
+        VkFramebufferCreateInfo bu_fbci = bd_fbci;
+        bu_fbci.renderPass = impl_->bloom_up_rp;
+        if (vkCreateFramebuffer(impl_->dev, &bu_fbci, nullptr, &impl_->bloom_up_fbs[i]) != VK_SUCCESS) {
+          return false;
+        }
+      }
+    }
+
     VkAttachmentDescription att{};
     att.format = VK_FORMAT_R8G8B8A8_UNORM;
     att.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1298,11 +1583,77 @@ bool VulkanMultiviewPipeline::initialize(
       return false;
     }
 
+    // AR Extract Descriptor Layout (0=ray_lut, 1=mv_color, 2=mv_depth, 3=comp_ubo)
+    std::array<VkDescriptorSetLayoutBinding, 4> ex_b{};
+    for (std::uint32_t i = 0; i < 3; ++i) {
+      ex_b[i].binding = i;
+      ex_b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      ex_b[i].descriptorCount = 1;
+      ex_b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    ex_b[3].binding = 3;
+    ex_b[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    ex_b[3].descriptorCount = 1;
+    ex_b[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo ex_dslci{};
+    ex_dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    ex_dslci.bindingCount = 4;
+    ex_dslci.pBindings = ex_b.data();
+    if (vkCreateDescriptorSetLayout(impl_->dev, &ex_dslci, nullptr, &impl_->ar_extract_dsl) != VK_SUCCESS) {
+      return false;
+    }
+    VkPipelineLayoutCreateInfo ex_plci{};
+    ex_plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    ex_plci.setLayoutCount = 1;
+    ex_plci.pSetLayouts = &impl_->ar_extract_dsl;
+    if (vkCreatePipelineLayout(impl_->dev, &ex_plci, nullptr, &impl_->ar_extract_pipe_layout) != VK_SUCCESS) {
+      return false;
+    }
+
+    // Bloom Single-Sampler Descriptor Layout + Down/Up Push-Constant Pipeline Layouts
+    VkDescriptorSetLayoutBinding bl_b{};
+    bl_b.binding = 0;
+    bl_b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bl_b.descriptorCount = 1;
+    bl_b.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo bl_dslci{};
+    bl_dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    bl_dslci.bindingCount = 1;
+    bl_dslci.pBindings = &bl_b;
+    if (vkCreateDescriptorSetLayout(impl_->dev, &bl_dslci, nullptr, &impl_->bloom_dsl) != VK_SUCCESS) {
+      return false;
+    }
+    VkPushConstantRange bd_pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BloomDownPush)};
+    VkPipelineLayoutCreateInfo bd_plci{};
+    bd_plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    bd_plci.setLayoutCount = 1;
+    bd_plci.pSetLayouts = &impl_->bloom_dsl;
+    bd_plci.pushConstantRangeCount = 1;
+    bd_plci.pPushConstantRanges = &bd_pcr;
+    if (vkCreatePipelineLayout(impl_->dev, &bd_plci, nullptr, &impl_->bloom_down_pipe_layout) != VK_SUCCESS) {
+      return false;
+    }
+    VkPushConstantRange bu_pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BloomUpPush)};
+    VkPipelineLayoutCreateInfo bu_plci{};
+    bu_plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    bu_plci.setLayoutCount = 1;
+    bu_plci.pSetLayouts = &impl_->bloom_dsl;
+    bu_plci.pushConstantRangeCount = 1;
+    bu_plci.pPushConstantRanges = &bu_pcr;
+    if (vkCreatePipelineLayout(impl_->dev, &bu_plci, nullptr, &impl_->bloom_up_pipe_layout) != VK_SUCCESS) {
+      return false;
+    }
+
     VkShaderModule mv_vs = impl_->create_shader(spv_dir, "multiview_depth_ar.vert.spv");
     VkShaderModule mv_fs = impl_->create_shader(spv_dir, "multiview_depth_ar.frag.spv");
     VkShaderModule cp_vs = impl_->create_shader(spv_dir, "fullscreen_ray_lut.vert.spv");
+    VkShaderModule ex_fs = impl_->create_shader(spv_dir, "ray_lut_ar_extract.frag.spv");
+    VkShaderModule bd_fs = impl_->create_shader(spv_dir, "bloom_downsample.frag.spv");
+    VkShaderModule bu_fs = impl_->create_shader(spv_dir, "bloom_upsample.frag.spv");
     VkShaderModule cp_fs = impl_->create_shader(spv_dir, "fullscreen_ray_lut.frag.spv");
-    if (!mv_vs || !mv_fs || !cp_vs || !cp_fs) {
+    VkShaderModule hud_vs = impl_->create_shader(spv_dir, "screen_space_hud.vert.spv");
+    VkShaderModule hud_fs = impl_->create_shader(spv_dir, "screen_space_hud.frag.spv");
+    if (!mv_vs || !mv_fs || !cp_vs || !ex_fs || !bd_fs || !bu_fs || !cp_fs || !hud_vs || !hud_fs) {
       return false;
     }
 
@@ -1425,6 +1776,19 @@ bool VulkanMultiviewPipeline::initialize(
       return false;
     }
 
+    // Intentional occlusion-bypass ("X-Ray / Behind-Wall Reveal") pipeline:
+    // Renders strictly where virtual depth > static .glb terrain depth (`VK_COMPARE_OP_GREATER`)
+    // without modifying depth (`depthWriteEnable = VK_FALSE`).
+    VkPipelineDepthStencilStateCreateInfo pds_xray = pds_trans;
+    pds_xray.depthCompareOp = VK_COMPARE_OP_GREATER;
+    VkGraphicsPipelineCreateInfo gpci_xray = gpci_trans;
+    gpci_xray.pDepthStencilState = &pds_xray;
+    if (vkCreateGraphicsPipelines(
+            impl_->dev, VK_NULL_HANDLE, 1, &gpci_xray, nullptr, &impl_->mv_xray_translucent_pipe) !=
+        VK_SUCCESS) {
+      return false;
+    }
+
     VkPipelineShaderStageCreateInfo cp_stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
          VK_SHADER_STAGE_VERTEX_BIT, cp_vs, "main", nullptr},
@@ -1470,11 +1834,118 @@ bool VulkanMultiviewPipeline::initialize(
     const VkResult r_nv12_full = vkCreateGraphicsPipelines(
         impl_->dev, VK_NULL_HANDLE, 1, &cgpci, nullptr, &impl_->comp_pipe_nv12_full);
 
+    // FP16 HDR AR Extract Pipeline
+    VkPipelineShaderStageCreateInfo ex_stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_VERTEX_BIT, cp_vs, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_FRAGMENT_BIT, ex_fs, "main", nullptr},
+    };
+    VkGraphicsPipelineCreateInfo ex_gpci = cgpci;
+    ex_gpci.pStages = ex_stages;
+    ex_gpci.layout = impl_->ar_extract_pipe_layout;
+    ex_gpci.renderPass = impl_->ar_extract_rp;
+    const VkResult r_extract = vkCreateGraphicsPipelines(
+        impl_->dev, VK_NULL_HANDLE, 1, &ex_gpci, nullptr, &impl_->ar_extract_pipe);
+
+    // Dual-Kawase Bloom Downsample & Additive Tent Upsample Pipelines (Dynamic Viewport/Scissor)
+    VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo pdyn{};
+    pdyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    pdyn.dynamicStateCount = 2;
+    pdyn.pDynamicStates = dyn_states;
+
+    VkPipelineShaderStageCreateInfo bd_stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_VERTEX_BIT, cp_vs, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_FRAGMENT_BIT, bd_fs, "main", nullptr},
+    };
+    VkGraphicsPipelineCreateInfo bd_gpci = cgpci;
+    bd_gpci.pStages = bd_stages;
+    bd_gpci.pDynamicState = &pdyn;
+    bd_gpci.layout = impl_->bloom_down_pipe_layout;
+    bd_gpci.renderPass = impl_->bloom_down_rp;
+    const VkResult r_bdown = vkCreateGraphicsPipelines(
+        impl_->dev, VK_NULL_HANDLE, 1, &bd_gpci, nullptr, &impl_->bloom_down_pipe);
+
+    VkPipelineShaderStageCreateInfo bu_stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_VERTEX_BIT, cp_vs, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_FRAGMENT_BIT, bu_fs, "main", nullptr},
+    };
+    VkPipelineColorBlendAttachmentState cba_add{};
+    cba_add.blendEnable = VK_TRUE;
+    cba_add.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_add.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_add.colorBlendOp = VK_BLEND_OP_ADD;
+    cba_add.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    cba_add.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_add.alphaBlendOp = VK_BLEND_OP_ADD;
+    cba_add.colorWriteMask = cba_ar.colorWriteMask;
+    VkPipelineColorBlendStateCreateInfo pcb_add{};
+    pcb_add.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    pcb_add.attachmentCount = 1;
+    pcb_add.pAttachments = &cba_add;
+
+    VkGraphicsPipelineCreateInfo bu_gpci = bd_gpci;
+    bu_gpci.pStages = bu_stages;
+    bu_gpci.pColorBlendState = &pcb_add;
+    bu_gpci.layout = impl_->bloom_up_pipe_layout;
+    bu_gpci.renderPass = impl_->bloom_up_rp;
+    const VkResult r_bup = vkCreateGraphicsPipelines(
+        impl_->dev, VK_NULL_HANDLE, 1, &bu_gpci, nullptr, &impl_->bloom_up_pipe);
+
+    // Post-LUT 2D Screen-Space Peripheral & Micro-HUD Pipeline
+    VkPipelineLayoutCreateInfo hud_plci{};
+    hud_plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    const VkResult r_hud_layout =
+        vkCreatePipelineLayout(impl_->dev, &hud_plci, nullptr, &impl_->comp_hud_pipe_layout);
+
+    VkPipelineShaderStageCreateInfo hud_stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_VERTEX_BIT, hud_vs, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+         VK_SHADER_STAGE_FRAGMENT_BIT, hud_fs, "main", nullptr},
+    };
+    VkPipelineColorBlendAttachmentState cba_hud{};
+    cba_hud.blendEnable = VK_TRUE;
+    cba_hud.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_hud.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba_hud.colorBlendOp = VK_BLEND_OP_ADD;
+    cba_hud.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    cba_hud.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba_hud.alphaBlendOp = VK_BLEND_OP_ADD;
+    cba_hud.colorWriteMask = cba_ar.colorWriteMask;
+    VkPipelineColorBlendStateCreateInfo pcb_hud{};
+    pcb_hud.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    pcb_hud.attachmentCount = 1;
+    pcb_hud.pAttachments = &cba_hud;
+
+    VkGraphicsPipelineCreateInfo hud_gpci = cgpci;
+    hud_gpci.pStages = hud_stages;
+    hud_gpci.pVertexInputState = &pvi;
+    hud_gpci.pColorBlendState = &pcb_hud;
+    hud_gpci.layout = impl_->comp_hud_pipe_layout;
+    const VkResult r_hud_pipe =
+        (r_hud_layout == VK_SUCCESS)
+            ? vkCreateGraphicsPipelines(
+                  impl_->dev, VK_NULL_HANDLE, 1, &hud_gpci, nullptr, &impl_->comp_hud_pipe)
+            : r_hud_layout;
+
     vkDestroyShaderModule(impl_->dev, mv_vs, nullptr);
     vkDestroyShaderModule(impl_->dev, mv_fs, nullptr);
     vkDestroyShaderModule(impl_->dev, cp_vs, nullptr);
+    vkDestroyShaderModule(impl_->dev, ex_fs, nullptr);
+    vkDestroyShaderModule(impl_->dev, bd_fs, nullptr);
+    vkDestroyShaderModule(impl_->dev, bu_fs, nullptr);
     vkDestroyShaderModule(impl_->dev, cp_fs, nullptr);
-    if (r_rgba != VK_SUCCESS || r_nv12 != VK_SUCCESS || r_nv12_full != VK_SUCCESS) {
+    vkDestroyShaderModule(impl_->dev, hud_vs, nullptr);
+    vkDestroyShaderModule(impl_->dev, hud_fs, nullptr);
+    if (r_rgba != VK_SUCCESS || r_nv12 != VK_SUCCESS || r_nv12_full != VK_SUCCESS ||
+        r_extract != VK_SUCCESS || r_bdown != VK_SUCCESS || r_bup != VK_SUCCESS ||
+        r_hud_pipe != VK_SUCCESS) {
       return false;
     }
   }
@@ -1482,33 +1953,47 @@ bool VulkanMultiviewPipeline::initialize(
   // Descriptor Pool & Set Binding
   {
     VkDescriptorPoolSize sizes[2] = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 10},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 24},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 16},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 36},
     };
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = 8;
+    dpci.maxSets = 16;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(impl_->dev, &dpci, nullptr, &impl_->desc_pool) != VK_SUCCESS) {
       return false;
     }
 
-    VkDescriptorSetLayout layouts[4] = {
-        impl_->mv_dsl, impl_->comp_dsl, impl_->comp_dsl_nv12, impl_->comp_dsl_nv12_full};
-    VkDescriptorSet sets[4] = {};
+    std::array<VkDescriptorSetLayout, 10> layouts = {
+        impl_->mv_dsl,
+        impl_->ar_extract_dsl,
+        impl_->bloom_dsl,
+        impl_->bloom_dsl,
+        impl_->bloom_dsl,
+        impl_->bloom_dsl,
+        impl_->bloom_dsl,
+        impl_->comp_dsl,
+        impl_->comp_dsl_nv12,
+        impl_->comp_dsl_nv12_full};
+    std::array<VkDescriptorSet, 10> sets = {};
     VkDescriptorSetAllocateInfo dsai{};
     dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     dsai.descriptorPool = impl_->desc_pool;
-    dsai.descriptorSetCount = 4;
-    dsai.pSetLayouts = layouts;
-    if (vkAllocateDescriptorSets(impl_->dev, &dsai, sets) != VK_SUCCESS) {
+    dsai.descriptorSetCount = static_cast<std::uint32_t>(layouts.size());
+    dsai.pSetLayouts = layouts.data();
+    if (vkAllocateDescriptorSets(impl_->dev, &dsai, sets.data()) != VK_SUCCESS) {
       return false;
     }
     impl_->mv_ds = sets[0];
-    impl_->comp_ds = sets[1];
-    impl_->comp_ds_nv12 = sets[2];
-    impl_->comp_ds_nv12_full = sets[3];
+    impl_->ar_extract_ds = sets[1];
+    impl_->bloom_src_hdr_ds = sets[2];
+    for (std::size_t i = 0; i < Impl::kBloomMips; ++i) {
+      impl_->bloom_mip_ds[i] = sets[3 + i];
+    }
+    impl_->comp_ds = sets[7];
+    impl_->comp_ds_nv12 = sets[8];
+    impl_->comp_ds_nv12_full = sets[9];
 
     VkDescriptorBufferInfo mv_bi{impl_->mv_ubo.buf, 0, sizeof(MultiviewUboStd140)};
     VkDescriptorBufferInfo cp_bi{impl_->comp_ubo.buf, 0, sizeof(CompositeParamsStd140)};
@@ -1521,37 +2006,48 @@ bool VulkanMultiviewPipeline::initialize(
     VkDescriptorImageInfo ii_mvd{
         impl_->nearest_sampler, impl_->mv_depth.view,
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo ii_ar_hdr{
+        impl_->linear_sampler, impl_->ar_fisheye_hdr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    std::array<VkDescriptorImageInfo, Impl::kBloomMips> ii_bloom{};
+    for (std::size_t i = 0; i < Impl::kBloomMips; ++i) {
+      ii_bloom[i] = {
+          impl_->linear_sampler, impl_->bloom_mips[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
 
-    std::array<VkWriteDescriptorSet, 14> writes{};
-    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->mv_ds, 0, 0, 1,
-                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &mv_bi, nullptr};
-    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds, 0, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_bg, nullptr, nullptr};
-    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds, 1, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_lut, nullptr, nullptr};
-    writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds, 2, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_mvc, nullptr, nullptr};
-    writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds, 3, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_mvd, nullptr, nullptr};
-    writes[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds, 4, 0, 1,
-                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cp_bi, nullptr};
-    // Static bindings 1..4 on comp_ds_nv12 & comp_ds_nv12_full
-    writes[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12, 1, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_lut, nullptr, nullptr};
-    writes[7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12, 2, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_mvc, nullptr, nullptr};
-    writes[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12, 3, 0, 1,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_mvd, nullptr, nullptr};
-    writes[9] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12, 4, 0, 1,
-                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cp_bi, nullptr};
-    writes[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12_full, 1, 0, 1,
-                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_lut, nullptr, nullptr};
-    writes[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12_full, 2, 0, 1,
-                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_mvc, nullptr, nullptr};
-    writes[12] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12_full, 3, 0, 1,
-                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_mvd, nullptr, nullptr};
-    writes[13] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, impl_->comp_ds_nv12_full, 4, 0, 1,
-                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cp_bi, nullptr};
+    std::vector<VkWriteDescriptorSet> writes;
+    writes.reserve(24);
+    auto push_buf = [&](VkDescriptorSet ds, std::uint32_t binding, const VkDescriptorBufferInfo* bi) {
+      writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, binding, 0, 1,
+                        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, bi, nullptr});
+    };
+    auto push_img = [&](VkDescriptorSet ds, std::uint32_t binding, const VkDescriptorImageInfo* ii) {
+      writes.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, binding, 0, 1,
+                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ii, nullptr, nullptr});
+    };
+
+    push_buf(impl_->mv_ds, 0, &mv_bi);
+
+    // ar_extract_ds: 0=ray_lut, 1=mv_color, 2=mv_depth, 3=comp_ubo
+    push_img(impl_->ar_extract_ds, 0, &ii_lut);
+    push_img(impl_->ar_extract_ds, 1, &ii_mvc);
+    push_img(impl_->ar_extract_ds, 2, &ii_mvd);
+    push_buf(impl_->ar_extract_ds, 3, &cp_bi);
+
+    // bloom_src_hdr_ds & bloom_mip_ds[0..3]
+    push_img(impl_->bloom_src_hdr_ds, 0, &ii_ar_hdr);
+    for (std::size_t i = 0; i < Impl::kBloomMips; ++i) {
+      push_img(impl_->bloom_mip_ds[i], 0, &ii_bloom[i]);
+    }
+
+    // Final composite sets: 0=raw_video/nv12, 1=ray_lut, 2=ar_fisheye_hdr, 3=bloom_mips[0], 4=comp_ubo
+    push_img(impl_->comp_ds, 0, &ii_bg);
+    for (VkDescriptorSet ds : {impl_->comp_ds, impl_->comp_ds_nv12, impl_->comp_ds_nv12_full}) {
+      push_img(ds, 1, &ii_lut);
+      push_img(ds, 2, &ii_ar_hdr);
+      push_img(ds, 3, &ii_bloom[0]);
+      push_buf(ds, 4, &cp_bi);
+    }
+
     vkUpdateDescriptorSets(
         impl_->dev, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
   }
@@ -1567,30 +2063,40 @@ bool VulkanMultiviewPipeline::render_and_readback_rgba8(
     float ar_global_opacity,
     std::vector<std::uint8_t>& out_composited_rgba8,
     VulkanRenderMetrics* out_metrics,
-    std::span<const ColoredVertexEnu> translucent_ar_triangles_enu) {
+    std::span<const ColoredVertexEnu> translucent_ar_triangles_enu,
+    std::span<const ColoredVertexEnu> xray_translucent_ar_triangles_enu,
+    std::span<const ScreenSpaceVertexUv> screen_space_hud_triangles_uv) {
   const std::size_t expected_bg =
       static_cast<std::size_t>(impl_->intr.width) * impl_->intr.height * 4u;
   if (raw_bg_rgba8.size() != expected_bg) {
     return false;
   }
   const std::size_t total_verts = occlusion_triangles_enu.size() +
+                                  xray_translucent_ar_triangles_enu.size() +
                                   virtual_ar_triangles_enu.size() +
-                                  translucent_ar_triangles_enu.size();
+                                  translucent_ar_triangles_enu.size() +
+                                  screen_space_hud_triangles_uv.size();
   std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
   if (!impl_->ensure_vbo_capacity(total_verts)) {
     return false;
   }
 
+  std::uint32_t xray_first_vert = 0;
   std::uint32_t ar_first_vert = 0;
   std::uint32_t trans_first_vert = 0;
+  std::uint32_t hud_first_vert = 0;
   impl_->upload_ubos_and_vertices(
       T_world_cam,
       occlusion_triangles_enu,
+      xray_translucent_ar_triangles_enu,
       virtual_ar_triangles_enu,
       translucent_ar_triangles_enu,
+      screen_space_hud_triangles_uv,
       ar_global_opacity,
+      xray_first_vert,
       ar_first_vert,
-      trans_first_vert);
+      trans_first_vert,
+      hud_first_vert);
   std::memcpy(impl_->staging_bg.mapped, raw_bg_rgba8.data(), expected_bg);
 
   vkResetCommandBuffer(impl_->cmd, 0);
@@ -1630,10 +2136,14 @@ bool VulkanMultiviewPipeline::render_and_readback_rgba8(
 
   impl_->record_multiview_and_composite_passes(
       occlusion_triangles_enu.size(),
+      xray_translucent_ar_triangles_enu.size(),
+      xray_first_vert,
       virtual_ar_triangles_enu.size(),
       ar_first_vert,
       translucent_ar_triangles_enu.size(),
       trans_first_vert,
+      screen_space_hud_triangles_uv.size(),
+      hud_first_vert,
       impl_->comp_pipe,
       impl_->comp_pipe_layout,
       impl_->comp_ds);
@@ -1680,13 +2190,17 @@ bool VulkanMultiviewPipeline::render_zero_copy_nv12(
     float ar_global_opacity,
     std::vector<std::uint8_t>* out_composited_rgba8,
     VulkanRenderMetrics* out_metrics,
-    std::span<const ColoredVertexEnu> translucent_ar_triangles_enu) {
+    std::span<const ColoredVertexEnu> translucent_ar_triangles_enu,
+    std::span<const ColoredVertexEnu> xray_translucent_ar_triangles_enu,
+    std::span<const ScreenSpaceVertexUv> screen_space_hud_triangles_uv) {
   if (nv12_image.vk_image == 0) {
     return false;
   }
   const std::size_t total_verts = occlusion_triangles_enu.size() +
+                                  xray_translucent_ar_triangles_enu.size() +
                                   virtual_ar_triangles_enu.size() +
-                                  translucent_ar_triangles_enu.size();
+                                  translucent_ar_triangles_enu.size() +
+                                  screen_space_hud_triangles_uv.size();
   std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
   if (!impl_->ensure_vbo_capacity(total_verts)) {
     return false;
@@ -1726,16 +2240,22 @@ bool VulkanMultiviewPipeline::render_zero_copy_nv12(
       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii_nv12, nullptr, nullptr};
   vkUpdateDescriptorSets(impl_->dev, 1, &w0, 0, nullptr);
 
+  std::uint32_t xray_first_vert = 0;
   std::uint32_t ar_first_vert = 0;
   std::uint32_t trans_first_vert = 0;
+  std::uint32_t hud_first_vert = 0;
   impl_->upload_ubos_and_vertices(
       T_world_cam,
       occlusion_triangles_enu,
+      xray_translucent_ar_triangles_enu,
       virtual_ar_triangles_enu,
       translucent_ar_triangles_enu,
+      screen_space_hud_triangles_uv,
       ar_global_opacity,
+      xray_first_vert,
       ar_first_vert,
-      trans_first_vert);
+      trans_first_vert,
+      hud_first_vert);
 
   vkResetCommandBuffer(impl_->cmd, 0);
   VkCommandBufferBeginInfo bi{};
@@ -1761,10 +2281,14 @@ bool VulkanMultiviewPipeline::render_zero_copy_nv12(
 
   impl_->record_multiview_and_composite_passes(
       occlusion_triangles_enu.size(),
+      xray_translucent_ar_triangles_enu.size(),
+      xray_first_vert,
       virtual_ar_triangles_enu.size(),
       ar_first_vert,
       translucent_ar_triangles_enu.size(),
       trans_first_vert,
+      screen_space_hud_triangles_uv.size(),
+      hud_first_vert,
       active_nv12_pipe,
       active_nv12_layout,
       active_nv12_ds);
