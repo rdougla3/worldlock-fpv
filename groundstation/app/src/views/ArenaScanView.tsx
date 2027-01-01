@@ -11,9 +11,11 @@ import {
   ArrowRight,
   RotateCcw,
   Layers,
+  Plus,
 } from 'lucide-react';
 import type { ArenaEntry, DroneEntry, ScanJobStatus } from '../types/groundstation';
 import { gsdApi } from '../lib/api';
+import { ModalDialog } from '../components/ModalDialog';
 
 interface ArenaScanViewProps {
   arenas: ArenaEntry[];
@@ -111,6 +113,14 @@ export const ArenaScanView: React.FC<ArenaScanViewProps> = ({
   const [tileCacheCount, setTileCacheCount] = useState(0);
   const [prefetchBusy, setPrefetchBusy] = useState(false);
   const [actionError, setActionError] = useState('');
+
+  // "+ New Scan Site" modal state
+  const [newArenaOpen, setNewArenaOpen] = useState(false);
+  const [newArenaName, setNewArenaName] = useState('');
+  const [newArenaLat, setNewArenaLat] = useState(30.267153);
+  const [newArenaLon, setNewArenaLon] = useState(-97.743061);
+  const [newArenaAlt, setNewArenaAlt] = useState(165.0);
+  const [newArenaBusy, setNewArenaBusy] = useState(false);
 
   const [planPreview, setPlanPreview] = useState<{
     valid: boolean;
@@ -633,7 +643,24 @@ export const ArenaScanView: React.FC<ArenaScanViewProps> = ({
         </div>
 
         <div className="field" style={{ marginBottom: 0 }}>
-          <label htmlFor="arena-select">Active Field Arena</label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <label htmlFor="arena-select">Active Field Arena</label>
+            <button
+              type="button"
+              data-testid="new-arena-btn"
+              className="btn"
+              style={{ padding: '0.2rem 0.5rem', fontSize: '0.72rem' }}
+              onClick={() => {
+                setNewArenaName(`Field Site ${arenas.length + 1}`);
+                setNewArenaLat(activeArena?.pad_lat_deg ?? 30.267153);
+                setNewArenaLon(activeArena?.pad_lon_deg ?? -97.743061);
+                setNewArenaAlt(activeArena?.pad_alt_ellipsoid_m ?? 165.0);
+                setNewArenaOpen(true);
+              }}
+            >
+              <Plus size={12} /> + New Scan Site
+            </button>
+          </div>
           <select
             id="arena-select"
             value={activeArena?.arena_id ?? ''}
@@ -641,6 +668,7 @@ export const ArenaScanView: React.FC<ArenaScanViewProps> = ({
           >
             {arenas.map((a) => (
               <option key={a.arena_id} value={a.arena_id}>
+                {a.scanned_glb_path ? '✓ ' : '○ '}
                 {a.name}
               </option>
             ))}
@@ -830,6 +858,113 @@ export const ArenaScanView: React.FC<ArenaScanViewProps> = ({
           </div>
         )}
       </aside>
+
+      <ModalDialog
+        open={newArenaOpen}
+        title="Register New Field Scan Site"
+        maxWidthPx={480}
+        onClose={() => setNewArenaOpen(false)}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!newArenaName.trim()) return;
+            setNewArenaBusy(true);
+            try {
+              const dLon = 0.00022;
+              const dLat = 0.00018;
+              const gj = buildPolygonGeoJson(
+                newArenaLat,
+                newArenaLon,
+                newArenaAlt,
+                [
+                  [newArenaLon - dLon * 0.4, newArenaLat - dLat * 0.65],
+                  [newArenaLon + dLon * 1.45, newArenaLat - dLat * 0.65],
+                  [newArenaLon + dLon * 1.45, newArenaLat + dLat * 1.05],
+                  [newArenaLon - dLon * 0.4, newArenaLat + dLat * 1.05],
+                ],
+                25,
+                2.5
+              );
+              const res = await gsdApi.upsertArena({
+                arena_id: '',
+                name: newArenaName.trim(),
+                pad_lat_deg: newArenaLat,
+                pad_lon_deg: newArenaLon,
+                pad_alt_ellipsoid_m: newArenaAlt,
+                geofence_geojson: gj ? JSON.stringify(gj) : '',
+                min_alt_enu_m: 0,
+                max_alt_enu_m: 25,
+                safety_inset_m: 2.5,
+              });
+              await onRefresh();
+              onSelectArena(res.arena.arena_id);
+              setNewArenaOpen(false);
+            } finally {
+              setNewArenaBusy(false);
+            }
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}
+        >
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label htmlFor="new-arena-name">Field / Scan Site Name</label>
+            <input
+              id="new-arena-name"
+              data-testid="new-arena-name-input"
+              type="text"
+              required
+              autoFocus
+              value={newArenaName}
+              onChange={(e) => setNewArenaName(e.target.value)}
+            />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.5rem' }}>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label htmlFor="new-arena-lat">Pad Lat (°)</label>
+              <input
+                id="new-arena-lat"
+                type="number"
+                step="0.000001"
+                value={newArenaLat}
+                onChange={(e) => setNewArenaLat(Number(e.target.value))}
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label htmlFor="new-arena-lon">Pad Lon (°)</label>
+              <input
+                id="new-arena-lon"
+                type="number"
+                step="0.000001"
+                value={newArenaLon}
+                onChange={(e) => setNewArenaLon(Number(e.target.value))}
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label htmlFor="new-arena-alt">Ellipsoid Alt (m)</label>
+              <input
+                id="new-arena-alt"
+                type="number"
+                step="0.5"
+                value={newArenaAlt}
+                onChange={(e) => setNewArenaAlt(Number(e.target.value))}
+              />
+            </div>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.55rem' }}>
+            <button type="button" className="btn" onClick={() => setNewArenaOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              data-testid="confirm-create-arena-btn"
+              className="btn btn-primary"
+              disabled={newArenaBusy}
+            >
+              Create Scan Site
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
     </div>
   );
 };

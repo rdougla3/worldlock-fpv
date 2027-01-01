@@ -23,6 +23,7 @@ import type {
   WorkflowStageId,
 } from './types/groundstation';
 import { GSD_WS_URL, gsdApi } from './lib/api';
+import { pickMostRecentScannedArena } from './lib/wlm1MeshLoader';
 import { StationSetupView } from './views/StationSetupView';
 import { FleetAndPilotsView } from './views/FleetAndPilotsView';
 import { ArenaScanView } from './views/ArenaScanView';
@@ -97,8 +98,15 @@ export const App: React.FC = () => {
       setScanStatus(scanRes.scan);
       setLiveRace(raceRes.live_race);
 
-      setActiveArenaId((prev) => prev || arenasRes.arenas[0]?.arena_id || '');
-      setActiveScenarioId((prev) => prev || scensRes.scenarios[0]?.scenario_id || '');
+      const defaultArena = pickMostRecentScannedArena(arenasRes.arenas) ?? arenasRes.arenas[0];
+      setActiveArenaId((prev) => prev || defaultArena?.arena_id || '');
+      setActiveScenarioId((prev) => {
+        if (prev && scensRes.scenarios.some((s) => s.scenario_id === prev)) return prev;
+        const forDefault = defaultArena
+          ? scensRes.scenarios.find((s) => s.arena_id === defaultArena.arena_id)
+          : undefined;
+        return forDefault?.scenario_id || scensRes.scenarios[0]?.scenario_id || '';
+      });
     } catch (e) {
       setDaemonError(e instanceof Error ? e.message : String(e));
     }
@@ -186,9 +194,32 @@ export const App: React.FC = () => {
     () =>
       arenaScenarios.find((s) => s.scenario_id === activeScenarioId) ??
       arenaScenarios[0] ??
-      scenarios[0] ??
       null,
-    [arenaScenarios, activeScenarioId, scenarios]
+    [arenaScenarios, activeScenarioId]
+  );
+
+  const handleSelectArena = useCallback(
+    (arenaId: string, preferredScenarioId?: string) => {
+      setActiveArenaId(arenaId);
+      if (preferredScenarioId !== undefined) {
+        setActiveScenarioId(preferredScenarioId);
+      } else {
+        const firstForArena = scenarios.find((s) => s.arena_id === arenaId);
+        setActiveScenarioId(firstForArena?.scenario_id ?? '');
+      }
+    },
+    [scenarios]
+  );
+
+  const handleSelectScenario = useCallback(
+    (scenarioId: string) => {
+      setActiveScenarioId(scenarioId);
+      const found = scenarios.find((s) => s.scenario_id === scenarioId);
+      if (found && found.arena_id !== activeArenaId) {
+        setActiveArenaId(found.arena_id);
+      }
+    },
+    [scenarios, activeArenaId]
   );
 
   const anyAirborneOrArmed = useMemo(
@@ -323,7 +354,7 @@ export const App: React.FC = () => {
             <ArenaScanView
               arenas={arenas}
               activeArena={activeArena}
-              onSelectArena={(id) => setActiveArenaId(id)}
+              onSelectArena={(id) => handleSelectArena(id)}
               drones={drones}
               scanStatus={scanStatus}
               onRefresh={refreshAll}
@@ -333,11 +364,14 @@ export const App: React.FC = () => {
 
           {stage === 'editor' && (
             <WorldEditor3DView
+              arenas={arenas}
               activeArena={activeArena}
+              onSelectArena={handleSelectArena}
               entityDefs={entityDefs}
-              scenarios={arenaScenarios.length > 0 ? arenaScenarios : scenarios}
+              scenarios={arenaScenarios}
+              allScenarios={scenarios}
               activeScenario={activeScenario}
-              onSelectScenario={(id) => setActiveScenarioId(id)}
+              onSelectScenario={handleSelectScenario}
               onRefresh={refreshAll}
               onNextStage={() => setStage('race')}
             />
@@ -345,9 +379,11 @@ export const App: React.FC = () => {
 
           {stage === 'race' && (
             <EventRaceControlView
+              arenas={arenas}
               scenarios={scenarios}
               activeScenario={activeScenario}
-              onSelectScenario={(id) => setActiveScenarioId(id)}
+              onSelectScenario={handleSelectScenario}
+              onCreateNewScenario={() => setStage('editor')}
               drones={drones}
               pilots={pilots}
               radios={radios}

@@ -138,12 +138,17 @@ struct ArenaRecord {
   std::string scanned_glb_path;
   nlohmann::json mesh_quality_json = nlohmann::json::object();
   std::int64_t created_at_ms = 0;
+  std::int64_t updated_at_ms = 0;
 };
 
 struct EntityDefinitionRecord {
   std::string def_id;
-  std::string category;  // "gate" | "pickup" | "enemy" | "hazard" | "prop"
+  std::string category;  // "gate" | "pickup" | "zone" | "anchor" | "enemy" | "prop"
   std::string display_name;
+  std::string description;
+  nlohmann::json capabilities_json = nlohmann::json::array();
+  nlohmann::json param_schema_json = nlohmann::json::array();
+  nlohmann::json default_params_json = nlohmann::json::object();
   nlohmann::json mesh_source_json;
   nlohmann::json collider_json;
   nlohmann::json default_animation_json;
@@ -154,13 +159,16 @@ struct EntityDefinitionRecord {
 struct ScenarioEntityRecord {
   std::string instance_id;
   std::string scenario_id;
-  std::string def_id = "gate.standard_2p5m";
+  std::string parent_id;           // Empty "" = root node; non-empty = child in parent group/prefab
+  std::string node_kind = "asset"; // "asset" | "group"
+  std::string def_id = "gate.precision_aperture";
   std::string label;
   std::optional<int> sequence_index;
   std::array<double, 3> pos_enu_m{15.0, 0.0, 2.2};
   std::array<double, 4> quat_enu_xyzw{0.0, 0.0, 0.0, 1.0};
   std::array<double, 3> scale_xyz{1.0, 1.0, 1.0};
   std::string placement_mode = "ground_snap";  // "ground_snap" | "free_3d"
+  nlohmann::json param_overrides_json = nlohmann::json::object();
   nlohmann::json animation_override_json = nlohmann::json::object();
   nlohmann::json behaviors_override_json = nlohmann::json::object();
 };
@@ -176,6 +184,7 @@ struct ScenarioRecord {
       {"countdown_seconds", 3},
       {"time_limit_s", 300},
   };
+  nlohmann::json game_mode_json = nlohmann::json::object();
   std::vector<ScenarioEntityRecord> entities;
   std::int64_t created_at_ms = 0;
   std::int64_t updated_at_ms = 0;
@@ -192,6 +201,8 @@ struct SessionParticipantRecord {
   int laps_completed = 0;
   std::uint64_t total_race_time_us = 0;
   std::uint64_t best_lap_time_us = 0;
+  std::uint64_t penalty_time_us = 0;
+  int violation_count = 0;
   int finish_rank = 0;
 };
 
@@ -322,6 +333,7 @@ class GroundstationStore {
   [[nodiscard]] std::vector<ScenarioRecord> list_scenarios(const std::string& optional_arena_id = "");
   [[nodiscard]] std::optional<ScenarioRecord> get_scenario(const std::string& scenario_id);
   bool upsert_scenario(ScenarioRecord& io_scenario, std::string* out_error = nullptr);
+  bool delete_scenario(const std::string& scenario_id, std::string* out_error = nullptr);
   bool export_arena_and_scenario_manifest(
       const std::string& scenario_id,
       const std::string& out_manifest_json_path,

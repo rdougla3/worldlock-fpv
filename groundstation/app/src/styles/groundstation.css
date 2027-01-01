@@ -346,13 +346,26 @@ body,
   font-size: 0.84rem;
 }
 
-.field input:focus,
-.field select:focus {
-  outline: 2px solid rgba(20, 241, 217, 0.45);
-  border-color: var(--accent-cyan);
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
 }
 
-:is(input, select):is(:user-invalid, .user-invalid-fallback) {
+.field input:focus-visible,
+.field select:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+:is(input:not([type='range']), select):is(:user-invalid, .user-invalid-fallback) {
   border-color: var(--accent-danger);
   background: rgba(255, 68, 90, 0.08);
 }

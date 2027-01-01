@@ -214,6 +214,7 @@ export interface ArenaEntry {
   scanned_glb_path: string;
   mesh_quality: Record<string, unknown>;
   created_at_ms?: number;
+  updated_at_ms?: number;
 }
 
 export interface ScanJobStatus {
@@ -247,26 +248,186 @@ export interface EntityAnimationSpec {
   phase_offset_rad: number;
 }
 
+export type AssetCapability =
+  | 'portal_traverse'
+  | 'proximity_trigger'
+  | 'volume_zone'
+  | 'spawn_anchor'
+  | 'visual_landmark';
+
+export interface AssetParamField {
+  key: string;
+  label: string;
+  kind: 'float' | 'bool' | 'rgb';
+  default_value: number | boolean | [number, number, number];
+  min: number;
+  max: number;
+  step: number;
+  unit: string;
+}
+
 export interface EntityDefinition {
   def_id: string;
-  category: 'gate' | 'pickup' | 'enemy' | 'hazard' | 'prop';
+  category: 'gate' | 'pickup' | 'zone' | 'anchor' | 'enemy' | 'hazard' | 'prop' | string;
   display_name: string;
+  description?: string;
+  capabilities?: AssetCapability[];
+  param_schema?: AssetParamField[];
+  default_params?: Record<string, unknown>;
   mesh_source: {
-    shape_kind: 'rect_gate' | 'dive_ring' | 'start_arch' | 'octahedron';
+    shape_kind: string;
     half_width_m: number;
     half_height_m: number;
     bar_thickness_m: number;
     rgba: [number, number, number, number];
   };
-  collider: Record<string, unknown>;
+  collider: {
+    type?: string;
+    half_width_m?: number;
+    half_height_m?: number;
+    radius_m?: number;
+    height_m?: number;
+    clearance_margin_m?: number;
+    [key: string]: unknown;
+  };
   default_animation: EntityAnimationSpec;
   behaviors_schema: Record<string, unknown>;
   v1_enabled: boolean;
 }
 
+export interface PrefabChildNodeTemplate {
+  local_id: string;
+  parent_local_id: string;
+  def_id: string;
+  label: string;
+  local_pos_enu_m: [number, number, number];
+  local_quat_xyzw: [number, number, number, number];
+  placement_mode: 'ground_snap' | 'free_3d';
+  param_overrides: Record<string, unknown>;
+}
+
+export interface PrefabTemplate {
+  prefab_id: string;
+  display_name: string;
+  category: string;
+  description: string;
+  nodes: PrefabChildNodeTemplate[];
+}
+
+export type PortalDirection = 'forward' | 'reverse';
+
+export type OrbitReturnHint =
+  | 'auto'
+  | 'over_top_powerloop'
+  | 'around_left_post'
+  | 'around_right_post'
+  | 'under_bottom';
+
+export type CourseViolationPolicy =
+  | 'casual_no_penalty'
+  | 'time_penalty_continue'
+  | 'kill_lap_proceed_to_start'
+  | 'disqualify_dnf';
+
+export interface PortalPassageSpec {
+  gate_node_id: string;
+  direction: PortalDirection;
+  orbit_hint?: OrbitReturnHint;
+  passage_label?: string;
+}
+
+export interface TrackPickupBinding {
+  node_id: string;
+  cooldown_s: number;
+}
+
+export type PolymorphicGameModeType = 'race' | 'time_trial' | 'battle_arena' | 'free_flight';
+
+export interface RaceGameModeConfig {
+  mode_type: 'race' | 'time_trial';
+  topology: 'closed_circuit' | 'point_to_point';
+  start_trigger: 'countdown_gantry' | 'flying_start';
+  violation_policy: CourseViolationPolicy;
+  penalty_seconds_per_skipped_gate: number;
+  penalize_wrong_way_traversal: boolean;
+  start_passage: PortalPassageSpec;
+  checkpoint_passages: PortalPassageSpec[];
+  finish_passage: PortalPassageSpec;
+  legacy_implicit_loop_wrap?: boolean;
+  staging_spawn_ids?: string[];
+  track_pickups?: TrackPickupBinding[];
+  lap_count: number;
+  countdown_seconds: number;
+  course_neon_hue_rgb: [number, number, number];
+  exposure_profile?: string;
+  reference_ghost_artifact_id?: string;
+}
+
+export interface BattleArenaGameModeConfig {
+  mode_type: 'battle_arena';
+  format: 'ffa' | 'team_skirmish';
+  teams: Array<{
+    team_id: string;
+    name: string;
+    color_hex: string;
+    spawn_node_ids: string[];
+  }>;
+  pickup_spawners: TrackPickupBinding[];
+  capture_zones: Array<{
+    node_id: string;
+    points_per_second: number;
+  }>;
+  score_limit: number;
+  time_limit_s: number;
+  initial_ammo: number;
+  lock_on_time_s: number;
+}
+
+export interface FreeFlightGameModeConfig {
+  mode_type: 'free_flight';
+  local_portal_shockwaves: boolean;
+  local_pickup_practice: boolean;
+  sandbox_neon_hue_rgb: [number, number, number];
+}
+
+export type ScenarioGameModeConfig =
+  | RaceGameModeConfig
+  | BattleArenaGameModeConfig
+  | FreeFlightGameModeConfig;
+
+export interface ModeValidationIssue {
+  severity: 'info' | 'warning' | 'error';
+  slot_id: string;
+  node_id: string;
+  message: string;
+}
+
+export interface ModeValidationReport {
+  mode_type: string;
+  ready_to_launch: boolean;
+  issues: ModeValidationIssue[];
+  preview_course_spline_enu: Array<[number, number, number]>;
+}
+
+export interface GameModeMetadataDescriptor {
+  mode_type: PolymorphicGameModeType;
+  display_name: string;
+  role_slots: Array<{
+    slot_id: string;
+    label: string;
+    required: boolean;
+    allows_multiple: boolean;
+    required_capabilities: AssetCapability[];
+    description: string;
+  }>;
+  default_config: ScenarioGameModeConfig;
+}
+
 export interface ScenarioEntity {
   instance_id: string;
   scenario_id?: string;
+  parent_id?: string;
+  node_kind?: 'asset' | 'group';
   def_id: string;
   label: string;
   sequence_index: number | null;
@@ -274,6 +435,7 @@ export interface ScenarioEntity {
   quat_enu_xyzw: [number, number, number, number];
   scale_xyz: [number, number, number];
   placement_mode: 'ground_snap' | 'free_3d';
+  param_overrides?: Record<string, unknown>;
   animation_override: Partial<EntityAnimationSpec>;
   behaviors_override: Record<string, unknown>;
 }
@@ -283,6 +445,7 @@ export interface ScenarioEntry {
   arena_id: string;
   name: string;
   scenario_type: string;
+  game_mode?: ScenarioGameModeConfig;
   rules: {
     lap_count: number;
     require_ordered_gates: boolean;
@@ -338,17 +501,24 @@ export interface LiveRacerStanding {
   laps_completed: number;
   target_laps: number;
   next_gate_seq: number;
+  next_passage_armed?: boolean;
   last_cleared_gate_seq: number;
   last_split_ms: number;
   current_lap_elapsed_ms: number;
   best_lap_ms: number;
   total_race_time_ms: number;
+  penalty_time_ms?: number;
+  violation_count?: number;
+  battle_score?: number;
+  ammo_remaining?: number;
   speed_mps: number;
   pos_enu_m: [number, number, number];
 }
 
 export interface LiveRaceSnapshot {
   active: boolean;
+  mode_type?: string;
+  violation_policy?: string;
   session_id: string;
   scenario_id: string;
   arena_id: string;

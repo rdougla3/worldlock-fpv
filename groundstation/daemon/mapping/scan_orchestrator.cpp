@@ -1,5 +1,7 @@
 #include "scan_orchestrator.hpp"
 
+#include "../scenario/scenario_game_modes.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -222,28 +224,48 @@ nlohmann::json ScanOrchestrator::validate_scenario_entities(
     return {{"valid", false}, {"error", err}};
   }
 
+  const auto graph = ResolvedSceneGraph::build(entities, store_.list_entity_definitions());
+
   std::vector<ar_fpv::mapping::VirtualEntityPlacement> placements;
   nlohmann::json per_entity = nlohmann::json::array();
   int idx = 0;
-  for (const auto& e : entities) {
-    ar_fpv::mapping::VirtualEntityPlacement vp{};
-    vp.entity_id = idx;
-    vp.kind = e.def_id;
-    vp.center_enu_m = Eigen::Vector3d(e.pos_enu_m[0], e.pos_enu_m[1], e.pos_enu_m[2]);
-    vp.bounding_radius_m = 1.75 * std::max(e.scale_xyz[1], e.scale_xyz[2]);
-    placements.push_back(vp);
+  for (const auto& node : graph.nodes()) {
+    const Eigen::Vector3d world_p = node.T_world_enu.translation();
+    double brad = 0.25;
+    if (!node.is_group) {
+      if (node.collider.kind == visual_design::ColliderShapeKind::kOrientedPortalRect ||
+          node.collider.kind == visual_design::ColliderShapeKind::kOrientedPortalEllipse) {
+        brad = std::max<double>(node.collider.half_width_m, node.collider.half_height_m) + 0.10;
+      } else if (node.collider.kind == visual_design::ColliderShapeKind::kSphere ||
+                 node.collider.kind == visual_design::ColliderShapeKind::kVerticalCylinder) {
+        brad = static_cast<double>(node.collider.radius_m);
+      } else {
+        brad = 1.75 * std::max(node.world_scale_xyz.y(), node.world_scale_xyz.z());
+      }
+    }
 
-    const double bdist = gf.signed_distance_to_boundary_m(e.pos_enu_m[0], e.pos_enu_m[1]);
+    if (!node.is_group) {
+      ar_fpv::mapping::VirtualEntityPlacement vp{};
+      vp.entity_id = idx;
+      vp.kind = node.raw.def_id;
+      vp.center_enu_m = world_p;
+      vp.bounding_radius_m = brad;
+      placements.push_back(vp);
+    }
+
+    const double bdist = gf.signed_distance_to_boundary_m(world_p.x(), world_p.y());
     const double terrain_z =
-        ar_fpv::mapping::CompoundUrbanParkSimulator::terrain_height_enu(
-            e.pos_enu_m[0], e.pos_enu_m[1]);
-    const double agl_m = e.pos_enu_m[2] - terrain_z;
+        ar_fpv::mapping::CompoundUrbanParkSimulator::terrain_height_enu(world_p.x(), world_p.y());
+    const double agl_m = world_p.z() - terrain_z;
     const bool inside_alt =
-        (e.pos_enu_m[2] >= gf.min_alt_enu_m()) && (e.pos_enu_m[2] <= gf.max_alt_enu_m());
-    const bool inside_xy = bdist >= vp.bounding_radius_m;
+        node.is_group || ((world_p.z() >= gf.min_alt_enu_m()) && (world_p.z() <= gf.max_alt_enu_m()));
+    const bool inside_xy = node.is_group ? (bdist >= 0.0) : (bdist >= brad);
 
     per_entity.push_back({
-        {"instance_id", e.instance_id},
+        {"instance_id", node.raw.instance_id},
+        {"parent_id", node.raw.parent_id},
+        {"node_kind", node.raw.node_kind},
+        {"world_pos_enu_m", {world_p.x(), world_p.y(), world_p.z()}},
         {"inside_geofence", inside_xy && inside_alt},
         {"boundary_clearance_m", bdist},
         {"terrain_z_enu_m", terrain_z},

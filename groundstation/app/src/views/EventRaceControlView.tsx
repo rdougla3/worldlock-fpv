@@ -12,6 +12,7 @@ import {
   Radio,
 } from 'lucide-react';
 import type {
+  ArenaEntry,
   BlackboxArtifact,
   DroneEntry,
   EventSessionSummary,
@@ -25,9 +26,11 @@ import type {
 import { gsdApi } from '../lib/api';
 
 interface EventRaceControlViewProps {
+  arenas?: ArenaEntry[];
   scenarios: ScenarioEntry[];
   activeScenario: ScenarioEntry | null;
   onSelectScenario: (scenarioId: string) => void;
+  onCreateNewScenario?: () => void;
   drones: DroneEntry[];
   pilots: PilotProfile[];
   radios: RadioProfile[];
@@ -41,9 +44,11 @@ function fmtSeconds(ms: number): string {
 }
 
 export const EventRaceControlView: React.FC<EventRaceControlViewProps> = ({
+  arenas,
   scenarios,
   activeScenario,
   onSelectScenario,
+  onCreateNewScenario,
   drones,
   pilots,
   radios,
@@ -131,6 +136,10 @@ export const EventRaceControlView: React.FC<EventRaceControlViewProps> = ({
   const radioMap = useMemo(() => new Map(radios.map((r) => [r.radio_id, r])), [radios]);
   const pilotMap = useMemo(() => new Map(pilots.map((p) => [p.pilot_id, p])), [pilots]);
   const droneMap = useMemo(() => new Map(drones.map((d) => [d.drone_id, d])), [drones]);
+  const arenaNameById = useMemo(
+    () => new Map((arenas ?? []).map((a) => [a.arena_id, a.name])),
+    [arenas]
+  );
 
   const isRaceRunning = Boolean(liveRace?.active);
 
@@ -235,12 +244,27 @@ export const EventRaceControlView: React.FC<EventRaceControlViewProps> = ({
               fontSize: '0.83rem',
             }}
           >
-            {scenarios.map((s) => (
-              <option key={s.scenario_id} value={s.scenario_id}>
-                {s.name} ({s.entities.length} gates · {s.rules.lap_count} laps)
-              </option>
-            ))}
+            {scenarios.map((s) => {
+              const aName = arenaNameById.get(s.arena_id);
+              const modeTag = s.game_mode?.mode_type ?? s.scenario_type;
+              return (
+                <option key={s.scenario_id} value={s.scenario_id}>
+                  {aName ? `[${aName}] ` : ''}
+                  {s.name} ({modeTag} · {s.entities.length} nodes)
+                </option>
+              );
+            })}
           </select>
+
+          {onCreateNewScenario && !isRaceRunning && (
+            <button
+              type="button"
+              className="btn"
+              onClick={onCreateNewScenario}
+            >
+              + Author Scenario
+            </button>
+          )}
 
           <select
             aria-label="Start Countdown"

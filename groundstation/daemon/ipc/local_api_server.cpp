@@ -1,5 +1,8 @@
 #include "local_api_server.hpp"
 
+#include "../scenario/scenario_game_modes.hpp"
+#include "ar_fpv/visual_design/asset_catalog.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -164,6 +167,95 @@ std::vector<std::string> split_path(const std::string& path_only) {
     if (!item.empty()) segs.push_back(item);
   }
   return segs;
+}
+
+std::string url_decode(std::string_view in) {
+  std::string out;
+  out.reserve(in.size());
+  for (std::size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '%' && i + 2u < in.size() &&
+        std::isxdigit(static_cast<unsigned char>(in[i + 1u])) &&
+        std::isxdigit(static_cast<unsigned char>(in[i + 2u]))) {
+      const std::string hex(in.substr(i + 1u, 2u));
+      out.push_back(static_cast<char>(std::strtol(hex.c_str(), nullptr, 16)));
+      i += 2u;
+    } else if (in[i] == '+') {
+      out.push_back(' ');
+    } else {
+      out.push_back(in[i]);
+    }
+  }
+  return out;
+}
+
+std::unordered_map<std::string, std::string> parse_query_params(const std::string& target_path) {
+  std::unordered_map<std::string, std::string> params;
+  const auto qpos = target_path.find('?');
+  if (qpos == std::string::npos || qpos + 1u >= target_path.size()) return params;
+  std::stringstream ss(target_path.substr(qpos + 1u));
+  std::string kv;
+  while (std::getline(ss, kv, '&')) {
+    if (kv.empty()) continue;
+    const auto eq = kv.find('=');
+    if (eq == std::string::npos) {
+      params[url_decode(kv)] = "";
+    } else {
+      params[url_decode(kv.substr(0, eq))] = url_decode(kv.substr(eq + 1u));
+    }
+  }
+  return params;
+}
+
+ScenarioEntityRecord parse_scenario_entity_dto(const nlohmann::json& ej, int idx) {
+  ScenarioEntityRecord e{};
+  if (!ej.is_object()) return e;
+  e.instance_id = ej.value("instance_id", std::string{});
+  e.parent_id = ej.value("parent_id", std::string{});
+  e.node_kind = ej.value("node_kind", std::string("asset"));
+  e.def_id = ej.value(
+      "def_id", e.node_kind == "group" ? std::string("group.transform")
+                                       : std::string("gate.precision_aperture"));
+  e.label = ej.value(
+      "label",
+      (e.node_kind == "group" ? "Group " : "Node ") + std::to_string(idx + 1));
+  if (ej.contains("sequence_index")) {
+    if (!ej["sequence_index"].is_null()) {
+      e.sequence_index = ej["sequence_index"].get<int>();
+    }
+  } else if (e.node_kind != "group") {
+    e.sequence_index = idx;
+  }
+  if (ej.contains("pos_enu_m") && ej["pos_enu_m"].is_array() && ej["pos_enu_m"].size() == 3u) {
+    e.pos_enu_m = {
+        ej["pos_enu_m"][0].get<double>(),
+        ej["pos_enu_m"][1].get<double>(),
+        ej["pos_enu_m"][2].get<double>()};
+  }
+  if (ej.contains("quat_enu_xyzw") && ej["quat_enu_xyzw"].is_array() &&
+      ej["quat_enu_xyzw"].size() == 4u) {
+    e.quat_enu_xyzw = {
+        ej["quat_enu_xyzw"][0].get<double>(),
+        ej["quat_enu_xyzw"][1].get<double>(),
+        ej["quat_enu_xyzw"][2].get<double>(),
+        ej["quat_enu_xyzw"][3].get<double>()};
+  }
+  if (ej.contains("scale_xyz") && ej["scale_xyz"].is_array() && ej["scale_xyz"].size() == 3u) {
+    e.scale_xyz = {
+        ej["scale_xyz"][0].get<double>(),
+        ej["scale_xyz"][1].get<double>(),
+        ej["scale_xyz"][2].get<double>()};
+  }
+  e.placement_mode = ej.value("placement_mode", std::string("ground_snap"));
+  if (ej.contains("param_overrides") && ej["param_overrides"].is_object()) {
+    e.param_overrides_json = ej["param_overrides"];
+  }
+  if (ej.contains("animation_override") && ej["animation_override"].is_object()) {
+    e.animation_override_json = ej["animation_override"];
+  }
+  if (ej.contains("behaviors_override") && ej["behaviors_override"].is_object()) {
+    e.behaviors_override_json = ej["behaviors_override"];
+  }
+  return e;
 }
 
 std::uint64_t steady_now_us() noexcept {
@@ -728,7 +820,125 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
     }
   }
 
-  // ---------------- STAGE 4: 3D WORLD EDITOR, ENTITIES & SCENARIOS ----------------
+  // ---------------- STAGE 4: 3D WORLD EDITOR, SHARED ASSET CATALOG & SCENARIOS ----------------
+  if (path_only == "/api/v1/assets/catalog" && method == "GET") {
+    nlohmann::json blueprints_j = nlohmann::json::array();
+    for (const auto& bp : visual_design::AssetCatalog::builtin_blueprints()) {
+      blueprints_j.push_back(bp.to_entity_definition_dto_json());
+    }
+    nlohmann::json prefabs_j = nlohmann::json::array();
+    for (const auto& pf : visual_design::AssetCatalog::builtin_prefabs()) {
+      prefabs_j.push_back(pf.to_json());
+    }
+    return HttpResponse::json(200, {
+        {"ok", true},
+        {"blueprints", std::move(blueprints_j)},
+        {"prefabs", std::move(prefabs_j)},
+        {"game_modes", IGameModeDefinition::list_supported_game_modes_metadata_json()},
+    });
+  }
+  if (segs.size() == 5 && segs[0] == "api" && segs[1] == "v1" && segs[2] == "assets" &&
+      segs[4] == "preview-mesh" && method == "GET") {
+    const std::string def_id = url_decode(segs[3]);
+    auto bp_opt = visual_design::AssetCatalog::find_blueprint(def_id);
+    if (!bp_opt.has_value()) {
+      for (const auto& sd : store_.list_entity_definitions()) {
+        if (sd.def_id == def_id) {
+          visual_design::AssetBlueprint custom{};
+          custom.def_id = sd.def_id;
+          custom.category = sd.category;
+          custom.display_name = sd.display_name;
+          custom.description = sd.description;
+          custom.shape_kind = sd.mesh_source_json.value("shape_kind", std::string("rect_gate"));
+          custom.capability_flags =
+              visual_design::capability_flags_from_names(sd.capabilities_json);
+          custom.default_params_json = sd.default_params_json;
+          custom.default_animation =
+              EntityAnimationSpec::from_json(sd.default_animation_json, 0);
+          bp_opt = std::move(custom);
+          break;
+        }
+      }
+    }
+    if (!bp_opt.has_value()) {
+      return HttpResponse::error(404, "Unknown asset blueprint: " + def_id);
+    }
+
+    const auto qparams = parse_query_params(target_path);
+    nlohmann::json overrides = nlohmann::json::object();
+    auto copy_float_param = [&](const char* key) {
+      if (const auto it = qparams.find(key); it != qparams.end() && !it->second.empty()) {
+        overrides[key] = std::strtod(it->second.c_str(), nullptr);
+      }
+    };
+    copy_float_param("half_width_m");
+    copy_float_param("half_height_m");
+    copy_float_param("radius_m");
+    copy_float_param("height_m");
+    copy_float_param("cooldown_s");
+    if (qparams.contains("neon_r") && qparams.contains("neon_g") && qparams.contains("neon_b")) {
+      overrides["neon_hue_rgb"] = {
+          std::clamp(std::strtod(qparams.at("neon_r").c_str(), nullptr), 0.0, 1.0),
+          std::clamp(std::strtod(qparams.at("neon_g").c_str(), nullptr), 0.0, 1.0),
+          std::clamp(std::strtod(qparams.at("neon_b").c_str(), nullptr), 0.0, 1.0),
+      };
+    }
+
+    Eigen::Vector3f scale_xyz(1.0f, 1.0f, 1.0f);
+    if (const auto it = qparams.find("scale_x"); it != qparams.end()) {
+      scale_xyz.x() = std::max(0.1f, static_cast<float>(std::strtod(it->second.c_str(), nullptr)));
+    }
+    if (const auto it = qparams.find("scale_y"); it != qparams.end()) {
+      scale_xyz.y() = std::max(0.1f, static_cast<float>(std::strtod(it->second.c_str(), nullptr)));
+    }
+    if (const auto it = qparams.find("scale_z"); it != qparams.end()) {
+      scale_xyz.z() = std::max(0.1f, static_cast<float>(std::strtod(it->second.c_str(), nullptr)));
+    }
+    float hdr_power = 3.85f;
+    if (const auto it = qparams.find("hdr_power"); it != qparams.end() && !it->second.empty()) {
+      hdr_power = std::clamp(
+          static_cast<float>(std::strtod(it->second.c_str(), nullptr)), 0.05f, 6.0f);
+    }
+
+    const auto mesh =
+        visual_design::AssetCatalog::generate_preview_mesh(*bp_opt, overrides, scale_xyz, hdr_power);
+    HttpResponse resp{};
+    resp.status_code = 200;
+    resp.content_type = "application/octet-stream";
+    resp.body = visual_design::AssetCatalog::encode_preview_mesh_wlm1(mesh);
+    return resp;
+  }
+  if (path_only == "/api/v1/prefabs/instantiate" && method == "POST") {
+    const auto b = parse_body();
+    const std::string prefab_id = b.value("prefab_id", std::string{});
+    std::array<double, 3> pos{0.0, 0.0, 0.0};
+    std::array<double, 4> quat{0.0, 0.0, 0.0, 1.0};
+    if (b.contains("pos_enu_m") && b["pos_enu_m"].is_array() && b["pos_enu_m"].size() == 3u) {
+      pos = {
+          b["pos_enu_m"][0].get<double>(),
+          b["pos_enu_m"][1].get<double>(),
+          b["pos_enu_m"][2].get<double>()};
+    }
+    if (b.contains("quat_enu_xyzw") && b["quat_enu_xyzw"].is_array() &&
+        b["quat_enu_xyzw"].size() == 4u) {
+      quat = {
+          b["quat_enu_xyzw"][0].get<double>(),
+          b["quat_enu_xyzw"][1].get<double>(),
+          b["quat_enu_xyzw"][2].get<double>(),
+          b["quat_enu_xyzw"][3].get<double>()};
+    }
+    const auto nodes = ResolvedSceneGraph::instantiate_prefab_nodes(prefab_id, pos, quat);
+    if (nodes.empty()) {
+      return HttpResponse::error(404, "Unknown prefab_id: " + prefab_id);
+    }
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& n : nodes) arr.push_back(to_json_dto(n));
+    return HttpResponse::json(200, {
+        {"ok", true},
+        {"prefab_id", prefab_id},
+        {"entities", std::move(arr)},
+    });
+  }
   if (path_only == "/api/v1/entity-definitions" && method == "GET") {
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& e : store_.list_entity_definitions()) arr.push_back(to_json_dto(e));
@@ -736,8 +946,11 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
   }
   if (path_only == "/api/v1/scenarios") {
     if (method == "GET") {
+      const auto qparams = parse_query_params(target_path);
+      const std::string filter_arena =
+          qparams.contains("arena_id") ? qparams.at("arena_id") : std::string{};
       nlohmann::json arr = nlohmann::json::array();
-      for (const auto& s : store_.list_scenarios()) arr.push_back(to_json_dto(s));
+      for (const auto& s : store_.list_scenarios(filter_arena)) arr.push_back(to_json_dto(s));
       return HttpResponse::json(200, {{"ok", true}, {"scenarios", std::move(arr)}});
     }
     if (method == "POST") {
@@ -749,91 +962,87 @@ GroundstationDaemon::HttpResponse GroundstationDaemon::handle_http_request(
       s.name = b.value("name", std::string("Race Scenario"));
       s.scenario_type = b.value("scenario_type", std::string("race_v1"));
       if (b.contains("rules") && b["rules"].is_object()) s.rules_json = b["rules"];
+      if (b.contains("game_mode") && b["game_mode"].is_object()) {
+        s.game_mode_json = b["game_mode"];
+        if (!b.contains("scenario_type") && s.game_mode_json.contains("mode_type")) {
+          s.scenario_type = s.game_mode_json.value("mode_type", std::string("race"));
+        }
+      }
       if (b.contains("entities") && b["entities"].is_array()) {
         int idx = 0;
         for (const auto& ej : b["entities"]) {
-          ScenarioEntityRecord e{};
-          e.instance_id = ej.value("instance_id", std::string{});
-          e.def_id = ej.value("def_id", std::string("gate.standard_2p5m"));
-          e.label = ej.value("label", "Gate " + std::to_string(idx + 1));
-          if (ej.contains("sequence_index") && !ej["sequence_index"].is_null()) {
-            e.sequence_index = ej["sequence_index"].get<int>();
-          } else {
-            e.sequence_index = idx;
-          }
-          if (ej.contains("pos_enu_m") && ej["pos_enu_m"].size() == 3u) {
-            e.pos_enu_m = {
-                ej["pos_enu_m"][0].get<double>(),
-                ej["pos_enu_m"][1].get<double>(),
-                ej["pos_enu_m"][2].get<double>()};
-          }
-          if (ej.contains("quat_enu_xyzw") && ej["quat_enu_xyzw"].size() == 4u) {
-            e.quat_enu_xyzw = {
-                ej["quat_enu_xyzw"][0].get<double>(),
-                ej["quat_enu_xyzw"][1].get<double>(),
-                ej["quat_enu_xyzw"][2].get<double>(),
-                ej["quat_enu_xyzw"][3].get<double>()};
-          }
-          if (ej.contains("scale_xyz") && ej["scale_xyz"].size() == 3u) {
-            e.scale_xyz = {
-                ej["scale_xyz"][0].get<double>(),
-                ej["scale_xyz"][1].get<double>(),
-                ej["scale_xyz"][2].get<double>()};
-          }
-          e.placement_mode = ej.value("placement_mode", std::string("ground_snap"));
-          if (ej.contains("animation_override") && ej["animation_override"].is_object()) {
-            e.animation_override_json = ej["animation_override"];
-          }
-          if (ej.contains("behaviors_override") && ej["behaviors_override"].is_object()) {
-            e.behaviors_override_json = ej["behaviors_override"];
-          }
-          s.entities.push_back(std::move(e));
+          s.entities.push_back(parse_scenario_entity_dto(ej, idx));
           ++idx;
         }
       }
       std::string err;
       if (!store_.upsert_scenario(s, &err)) return HttpResponse::error(400, err);
-      // Export fresh arena_manifest.json alongside scenario save
-      const std::string man_path =
-          (std::filesystem::path(cfg_.data_dir) / "arenas" / s.arena_id / "arena_manifest.json")
-              .string();
+      // Export both a per-scenario manifest file AND the latest arena_manifest.json snapshot
+      const std::filesystem::path arena_dir =
+          std::filesystem::path(cfg_.data_dir) / "arenas" / s.arena_id;
+      const std::string per_scen_man_path =
+          (arena_dir / "scenarios" / (s.scenario_id + ".manifest.json")).string();
+      const std::string man_path = (arena_dir / "arena_manifest.json").string();
+      store_.export_arena_and_scenario_manifest(s.scenario_id, per_scen_man_path, nullptr);
       store_.export_arena_and_scenario_manifest(s.scenario_id, man_path, nullptr);
       return HttpResponse::json(200, {
           {"ok", true},
           {"scenario", to_json_dto(*store_.get_scenario(s.scenario_id))},
           {"exported_manifest_path", man_path},
+          {"exported_scenario_manifest_path", per_scen_man_path},
       });
     }
+  }
+  if (segs.size() == 4 && segs[0] == "api" && segs[1] == "v1" && segs[2] == "scenarios" &&
+      method == "DELETE") {
+    const std::string scen_id = url_decode(segs[3]);
+    const auto existing = store_.get_scenario(scen_id);
+    std::string err;
+    if (!store_.delete_scenario(scen_id, &err)) {
+      return HttpResponse::error(404, err.empty() ? "Scenario not found" : err);
+    }
+    if (existing.has_value()) {
+      std::error_code ec;
+      std::filesystem::remove(
+          std::filesystem::path(cfg_.data_dir) / "arenas" / existing->arena_id / "scenarios" /
+              (scen_id + ".manifest.json"),
+          ec);
+    }
+    return HttpResponse::json(200, {{"ok", true}, {"deleted_scenario_id", scen_id}});
   }
   if (path_only == "/api/v1/scenarios/validate" && method == "POST") {
     const auto b = parse_body();
     const std::string arena_id = b.value("arena_id", std::string{});
     const auto a_opt = store_.get_arena(arena_id);
     if (!a_opt.has_value()) return HttpResponse::error(404, "Arena not found");
-    std::vector<ScenarioEntityRecord> ents;
+
+    ScenarioRecord draft{};
+    draft.arena_id = arena_id;
+    draft.scenario_type = b.value("scenario_type", std::string("race_v1"));
+    if (b.contains("rules") && b["rules"].is_object()) draft.rules_json = b["rules"];
+    if (b.contains("game_mode") && b["game_mode"].is_object()) {
+      draft.game_mode_json = b["game_mode"];
+    }
     if (b.contains("entities") && b["entities"].is_array()) {
+      int idx = 0;
       for (const auto& ej : b["entities"]) {
-        ScenarioEntityRecord e{};
-        e.instance_id = ej.value("instance_id", std::string{});
-        e.def_id = ej.value("def_id", std::string("gate.standard_2p5m"));
-        if (ej.contains("pos_enu_m") && ej["pos_enu_m"].size() == 3u) {
-          e.pos_enu_m = {
-              ej["pos_enu_m"][0].get<double>(),
-              ej["pos_enu_m"][1].get<double>(),
-              ej["pos_enu_m"][2].get<double>()};
-        }
-        if (ej.contains("scale_xyz") && ej["scale_xyz"].size() == 3u) {
-          e.scale_xyz = {
-              ej["scale_xyz"][0].get<double>(),
-              ej["scale_xyz"][1].get<double>(),
-              ej["scale_xyz"][2].get<double>()};
-        }
-        ents.push_back(std::move(e));
+        draft.entities.push_back(parse_scenario_entity_dto(ej, idx));
+        ++idx;
       }
     }
+
+    auto gf_val = scanner_.validate_scenario_entities(*a_opt, draft.entities);
+    const auto graph = ResolvedSceneGraph::build(draft.entities, store_.list_entity_definitions());
+    const auto gm = IGameModeDefinition::parse_or_migrate(draft, graph);
+    const auto mode_rep = gm->validate(graph);
+    gf_val["mode_validation"] = mode_rep.to_json();
+    gf_val["ready_to_launch"] = gf_val.value("valid", false) && mode_rep.ready_to_launch;
+
     return HttpResponse::json(200, {
         {"ok", true},
-        {"validation", scanner_.validate_scenario_entities(*a_opt, ents)},
+        {"validation", std::move(gf_val)},
+        {"mode_validation", mode_rep.to_json()},
+        {"resolved_game_mode", gm->to_json()},
     });
   }
 

@@ -127,6 +127,36 @@ void CompositorSessionPool::broadcast_drone_pose_state(
   }
 }
 
+void CompositorSessionPool::configure_worldlock_scene_graph(
+    ResolvedSceneGraph scene_graph,
+    std::vector<PortalPassageSpec> ordered_passages,
+    Eigen::Vector3f course_neon_hue_rgb,
+    visual_design::AmbientExposureProfile exposure_profile) {
+  std::lock_guard<std::mutex> lk(mu_);
+  shared_scene_graph_ = std::move(scene_graph);
+  ordered_passages_ = std::move(ordered_passages);
+  course_neon_hue_rgb_ = course_neon_hue_rgb;
+  exposure_profile_ = exposure_profile;
+  has_worldlock_scene_graph_ = true;
+}
+
+void CompositorSessionPool::set_pickup_runtime_state(
+    const std::string& node_id,
+    visual_design::PickupLifecycleState state,
+    float cooldown_progress_01,
+    std::uint64_t t_event_exp_us) {
+  std::lock_guard<std::mutex> lk(mu_);
+  pickup_runtime_[node_id] = {state, cooldown_progress_01, t_event_exp_us};
+}
+
+void CompositorSessionPool::set_zone_runtime_state(
+    const std::string& node_id,
+    float capture_progress_01,
+    bool contested) {
+  std::lock_guard<std::mutex> lk(mu_);
+  zone_runtime_[node_id] = {capture_progress_01, contested};
+}
+
 void CompositorSessionPool::update_drone_target_gate(
     const std::string& drone_id,
     int next_target_gate_seq,
@@ -135,6 +165,7 @@ void CompositorSessionPool::update_drone_target_gate(
   auto it = sessions_.find(drone_id);
   if (it == sessions_.end()) return;
   it->second->target_gate_seq = next_target_gate_seq;
+  it->second->last_cleared_gate_seq = just_cleared_gate_seq;
   it->second->engine.update_target_gate_highlight(next_target_gate_seq, just_cleared_gate_seq);
 }
 
@@ -182,10 +213,130 @@ ResolvedRenderPose CompositorSessionPool::process_drone_frame(
   return resolved;
 }
 
+ResolvedRenderPose CompositorSessionPool::evaluate_drone_worldlock_batch(
+    const std::string& drone_id,
+    const SyncedFramePacket& packet,
+    visual_design::WorldlockRenderBatch& out_batch,
+    std::vector<ColoredVertexEnu>* out_peer_translucent_tris,
+    bool is_countdown,
+    float countdown_remaining_s,
+    std::span<const std::uint8_t> optional_cpu_frame_bytes,
+    VideoPixelFormat cpu_format) {
+  std::lock_guard<std::mutex> lk(mu_);
+  out_batch.clear();
+  if (out_peer_translucent_tris != nullptr) out_peer_translucent_tris->clear();
+  auto it = sessions_.find(drone_id);
+  if (it == sessions_.end()) {
+    return ResolvedRenderPose{};
+  }
+  auto& ctx = *it->second;
+  const ResolvedRenderPose resolved = ctx.engine.process_frame(packet);
+  ++ctx.frames_composited;
+  ctx.last_t_exp_mid_us = resolved.resolved_t_exp_mid_us;
+  if (!resolved.render_world_ar) {
+    ctx.last_tri_count = 0;
+    ctx.last_peer_tri_count = 0;
+    return resolved;
+  }
+
+  if (has_worldlock_scene_graph_) {
+    std::string active_gate_id;
+    PortalDirection active_dir = PortalDirection::kForward;
+    std::string standby_gate_id;
+    PortalDirection standby_dir = PortalDirection::kForward;
+
+    if (!ordered_passages_.empty()) {
+      const int n_pass = static_cast<int>(ordered_passages_.size());
+      const int a_idx = std::clamp(ctx.target_gate_seq, 0, n_pass - 1);
+      active_gate_id = ordered_passages_[static_cast<std::size_t>(a_idx)].gate_node_id;
+      active_dir = ordered_passages_[static_cast<std::size_t>(a_idx)].direction;
+      if (a_idx + 1 < n_pass) {
+        standby_gate_id = ordered_passages_[static_cast<std::size_t>(a_idx + 1)].gate_node_id;
+        standby_dir = ordered_passages_[static_cast<std::size_t>(a_idx + 1)].direction;
+      }
+    }
+
+    for (const auto& node : shared_scene_graph_.nodes()) {
+      if (node.is_group || !node.blueprint.has_value()) continue;
+
+      visual_design::AssetInstanceVisualContext vctx{};
+      vctx.T_world_node_enu = node.T_world_enu;
+      vctx.scale_xyz = node.world_scale_xyz;
+      vctx.grounded = (node.raw.placement_mode == "ground_snap");
+      vctx.ground_elevation_enu_m = 0.0f;
+      vctx.param_overrides = node.raw.param_overrides_json;
+      vctx.animation = node.resolved_animation;
+      vctx.neon_hue_override_rgb = course_neon_hue_rgb_;
+
+      if (node.blueprint->has_capability(visual_design::AssetCapabilityFlags::kPortalTraverse)) {
+        if (ordered_passages_.empty()) {
+          vctx.hdr_power_gain = 2.40f;
+          vctx.active_focus_01 = 0.65f;
+        } else if (node.raw.instance_id == active_gate_id) {
+          vctx.hdr_power_gain = 3.90f;
+          vctx.active_focus_01 = 1.00f;
+          vctx.reverse_portal_direction = (active_dir == PortalDirection::kReverse);
+          vctx.is_countdown = is_countdown;
+          vctx.countdown_remaining_s = countdown_remaining_s;
+        } else if (node.raw.instance_id == standby_gate_id) {
+          vctx.hdr_power_gain = 0.86f;
+          vctx.active_focus_01 = 0.42f;
+          vctx.reverse_portal_direction = (standby_dir == PortalDirection::kReverse);
+        } else {
+          vctx.hdr_power_gain = 0.11f;
+          vctx.active_focus_01 = 0.0f;
+        }
+      } else if (node.blueprint->has_capability(visual_design::AssetCapabilityFlags::kProximityTrigger)) {
+        if (const auto pit = pickup_runtime_.find(node.raw.instance_id);
+            pit != pickup_runtime_.end()) {
+          vctx.pickup_state = pit->second.state;
+          vctx.cooldown_progress_01 = pit->second.cooldown_progress_01;
+          vctx.t_event_exp_us = pit->second.t_event_exp_us;
+        }
+      } else if (node.blueprint->has_capability(visual_design::AssetCapabilityFlags::kVolumeZone)) {
+        if (const auto zit = zone_runtime_.find(node.raw.instance_id); zit != zone_runtime_.end()) {
+          vctx.zone_capture_progress_01 = zit->second.capture_progress_01;
+          vctx.zone_contested = zit->second.contested;
+        }
+      }
+
+      visual_design::AssetCatalog::emit_world_asset_instance(
+          resolved.T_world_cam,
+          resolved.resolved_t_exp_mid_us,
+          *node.blueprint,
+          vctx,
+          exposure_profile_,
+          out_batch);
+    }
+  } else {
+    ctx.engine.evaluate_scene_triangles(
+        resolved.resolved_t_exp_mid_us, out_batch.opaque_tris_enu);
+  }
+
+  std::vector<ColoredVertexEnu> local_peer_tris;
+  std::vector<ColoredVertexEnu>& peer_dst =
+      (out_peer_translucent_tris != nullptr) ? *out_peer_translucent_tris : local_peer_tris;
+  ctx.peer_overlay.process_ego_frame_and_build_triangles(
+      packet,
+      resolved.T_world_cam,
+      resolved.resolved_t_exp_mid_us,
+      peer_dst,
+      optional_cpu_frame_bytes,
+      cpu_format);
+
+  ctx.last_tri_count = out_batch.opaque_tris_enu.size() / 3u;
+  ctx.last_peer_tri_count = out_batch.translucent_quads_enu.size() * 2u + (peer_dst.size() / 3u);
+  return resolved;
+}
+
 void CompositorSessionPool::clear_sessions() {
   std::lock_guard<std::mutex> lk(mu_);
   sessions_.clear();
   appearances_.clear();
+  has_worldlock_scene_graph_ = false;
+  ordered_passages_.clear();
+  pickup_runtime_.clear();
+  zone_runtime_.clear();
 }
 
 nlohmann::json CompositorSessionPool::snapshot_diagnostics_json() const {

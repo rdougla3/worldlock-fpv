@@ -903,6 +903,630 @@ AR_FPV_TEST(EmbeddedSpirvZeroDiskShaderRelocatability) {
 }
 #endif
 
+AR_FPV_TEST(SharedAssetCatalogWlm1BinaryMeshAndHierarchicalPrefabSceneGraph) {
+  using namespace ar_fpv;
+  using namespace ar_fpv::gsd;
+
+  const auto tmp = make_temp_test_dir("asset_catalog_wlm1_prefab");
+  DaemonConfig cfg{};
+  cfg.data_dir = tmp.string();
+  GroundstationDaemon daemon(cfg);
+  AR_EXPECT_TRUE(daemon.initialize(nullptr));
+
+  // 1. Verify GET /api/v1/assets/catalog returns all 13 built-in blueprints, 4 prefabs, and 4 modes
+  const auto cat_resp = parse_resp(daemon.handle_http_request("GET", "/api/v1/assets/catalog", ""));
+  AR_EXPECT_TRUE(cat_resp["ok"].get<bool>());
+  AR_EXPECT_TRUE(cat_resp["blueprints"].size() >= 13u);
+  AR_EXPECT_TRUE(cat_resp["prefabs"].size() >= 4u);
+  AR_EXPECT_TRUE(cat_resp["game_modes"].size() == 4u);
+
+  // 2. Verify GET /api/v1/assets/{def_id}/preview-mesh streams exact "WLM1" binary submeshes
+  const auto wlm1_http = daemon.handle_http_request(
+      "GET",
+      "/api/v1/assets/gate.precision_aperture/preview-mesh?half_width_m=2.10&half_height_m=1.80&hdr_power=3.90",
+      "");
+  AR_EXPECT_TRUE(wlm1_http.status_code == 200);
+  AR_EXPECT_TRUE(wlm1_http.content_type == "application/octet-stream");
+  AR_EXPECT_TRUE(wlm1_http.body.size() > 24u);
+  AR_EXPECT_TRUE(std::memcmp(wlm1_http.body.data(), "WLM1", 4) == 0);
+
+  std::uint32_t ver = 0, n_opq = 0, n_trn = 0, n_col = 0;
+  std::memcpy(&ver, wlm1_http.body.data() + 4, 4);
+  std::memcpy(&n_opq, wlm1_http.body.data() + 8, 4);
+  std::memcpy(&n_trn, wlm1_http.body.data() + 12, 4);
+  std::memcpy(&n_col, wlm1_http.body.data() + 16, 4);
+  AR_EXPECT_TRUE(ver == 1u);
+  AR_EXPECT_TRUE(n_opq > 30u);  // Dark anodized U-channel cowl + recessed HDR neon channels
+  AR_EXPECT_TRUE(n_trn > 12u);  // Ground light spill + optical accents
+  AR_EXPECT_TRUE(n_col >= 14u); // Rectangular portal collider + forward normal arrow
+  const std::size_t expected_bytes =
+      24u + (static_cast<std::size_t>(n_opq) * 7u + static_cast<std::size_t>(n_trn) * 7u +
+             static_cast<std::size_t>(n_col) * 3u) *
+                sizeof(float);
+  AR_EXPECT_TRUE(wlm1_http.body.size() == expected_bytes);
+
+  // Unknown blueprint must return 404
+  AR_EXPECT_TRUE(
+      daemon.handle_http_request("GET", "/api/v1/assets/nonexistent.foo/preview-mesh", "")
+          .status_code == 404);
+
+  // 3. Instantiate a hierarchical Split-S Tower prefab rotated +90 deg around Z at (14, -4, 0)
+  const Eigen::Quaterniond q90(Eigen::AngleAxisd(0.5 * std::numbers::pi, Eigen::Vector3d::UnitZ()));
+  const auto pf_resp = parse_resp(daemon.handle_http_request(
+      "POST",
+      "/api/v1/prefabs/instantiate",
+      nlohmann::json({
+          {"prefab_id", "prefab.split_s_tower"},
+          {"pos_enu_m", {14.0, -4.0, 0.0}},
+          {"quat_enu_xyzw", {q90.x(), q90.y(), q90.z(), q90.w()}},
+      }).dump()));
+  AR_EXPECT_TRUE(pf_resp["ok"].get<bool>());
+  AR_EXPECT_TRUE(pf_resp["entities"].size() >= 3u);
+  AR_EXPECT_TRUE(pf_resp["entities"][0]["node_kind"].get<std::string>() == "group");
+  const std::string grp_id = pf_resp["entities"][0]["instance_id"].get<std::string>();
+
+  std::vector<std::string> child_gate_ids;
+  for (std::size_t i = 1; i < pf_resp["entities"].size(); ++i) {
+    AR_EXPECT_TRUE(pf_resp["entities"][i]["parent_id"].get<std::string>() == grp_id);
+    if (pf_resp["entities"][i]["def_id"].get<std::string>().rfind("gate.", 0) == 0) {
+      child_gate_ids.push_back(pf_resp["entities"][i]["instance_id"].get<std::string>());
+    }
+  }
+  AR_EXPECT_TRUE(child_gate_ids.size() == 2u);
+
+  // Save hierarchical scenario & verify manifest v2 export + CompositorSessionPool Worldlock batch
+  const auto arenas = daemon.store().list_arenas();
+  const auto drones = daemon.store().list_drones();
+  const auto pilots = daemon.store().list_pilots();
+  const auto save_sc = parse_resp(daemon.handle_http_request(
+      "POST",
+      "/api/v1/scenarios",
+      nlohmann::json({
+          {"arena_id", arenas[0].arena_id},
+          {"name", "Prefab Split-S Course"},
+          {"game_mode", {
+              {"mode_type", "race"},
+              {"topology", "closed_circuit"},
+              {"start_passage", {{"gate_node_id", child_gate_ids[0]}, {"direction", "forward"}}},
+              {"checkpoint_passages", nlohmann::json::array({
+                  {{"gate_node_id", child_gate_ids[1]}, {"direction", "forward"}},
+              })},
+              {"finish_passage", {{"gate_node_id", child_gate_ids[0]}, {"direction", "forward"}}},
+              {"lap_count", 1},
+          }},
+          {"entities", pf_resp["entities"]},
+      }).dump()));
+  AR_EXPECT_TRUE(save_sc["ok"].get<bool>());
+  const std::string sc_id = save_sc["scenario"]["scenario_id"].get<std::string>();
+
+  const auto val_resp = parse_resp(daemon.handle_http_request(
+      "POST",
+      "/api/v1/scenarios/validate",
+      nlohmann::json({
+          {"arena_id", arenas[0].arena_id},
+          {"game_mode", save_sc["scenario"]["game_mode"]},
+          {"entities", pf_resp["entities"]},
+      }).dump()));
+  AR_EXPECT_TRUE(val_resp["ok"].get<bool>());
+  AR_EXPECT_TRUE(val_resp["mode_validation"]["ready_to_launch"].get<bool>());
+  AR_EXPECT_TRUE(val_resp["mode_validation"]["preview_course_spline_enu"].size() > 10u);
+
+  // Launch race & verify CompositorSessionPool evaluates full 4-layer HDR WorldlockRenderBatch!
+  const auto start_r = parse_resp(daemon.handle_http_request(
+      "POST",
+      "/api/v1/race/start",
+      nlohmann::json({
+          {"scenario_id", sc_id},
+          {"countdown_seconds", 0.0},
+          {"participants", nlohmann::json::array({
+              {{"drone_id", drones[0].drone_id}, {"pilot_id", pilots[0].pilot_id}},
+          })},
+      }).dump()));
+  AR_EXPECT_TRUE(start_r["ok"].get<bool>());
+
+  SyncedFramePacket pkt{};
+  pkt.has_valid_sei = true;
+  pkt.pose_header.flags = PoseHeaderFlags::kPoseValid | PoseHeaderFlags::kRtkFixed;
+  pkt.pose_header.t_exp_mid_us = 1000000ULL;
+  const Sophus::SE3d T_cam(Eigen::Quaterniond::Identity(), Eigen::Vector3d(4.0, -4.0, 2.0));
+  pkt.pose_header.T_world_cam = FramePoseHeader::to_wire_pose(T_cam);
+  pkt.pose_header.T_world_body = pkt.pose_header.T_world_cam;
+
+  visual_design::WorldlockRenderBatch batch;
+  const auto rpose =
+      daemon.compositor_pool().evaluate_drone_worldlock_batch(drones[0].drone_id, pkt, batch);
+  AR_EXPECT_TRUE(rpose.render_world_ar);
+  AR_EXPECT_TRUE(!batch.opaque_tris_enu.empty());
+  AR_EXPECT_TRUE(!batch.translucent_quads_enu.empty());
+
+  daemon.race_engine().stop_or_abort_session(true);
+  cleanup_temp_test_dir(tmp);
+}
+
+AR_FPV_TEST(PolymorphicGameModesSingleGateLoopPowerloopAndViolationPolicies) {
+  using namespace ar_fpv;
+  using namespace ar_fpv::gsd;
+
+  const auto tmp = make_temp_test_dir("polymorphic_modes_and_violations");
+  DaemonConfig cfg{};
+  cfg.data_dir = tmp.string();
+  GroundstationDaemon daemon(cfg);
+  AR_EXPECT_TRUE(daemon.initialize(nullptr));
+
+  const auto arenas = daemon.store().list_arenas();
+  const auto drones = daemon.store().list_drones();
+  const auto pilots = daemon.store().list_pilots();
+  const std::string d0 = drones[0].drone_id;
+  const std::string p0 = pilots[0].pilot_id;
+
+  auto make_hdr = [](std::uint64_t frame_id, std::uint64_t t_us, const Eigen::Vector3d& p) {
+    FramePoseHeader h{};
+    h.flags = PoseHeaderFlags::kPoseValid | PoseHeaderFlags::kRtkFixed | PoseHeaderFlags::kPadLocked;
+    h.frame_id = frame_id;
+    h.t_exp_mid_us = t_us;
+    const Sophus::SE3d T(Eigen::Quaterniond::Identity(), p);
+    h.T_world_body = FramePoseHeader::to_wire_pose(T);
+    h.T_world_cam = FramePoseHeader::to_wire_pose(T);
+    h.pos_std_m = 0.01f;
+    h.att_std_rad = 0.002f;
+    return h;
+  };
+
+  // =========================================================================
+  // PART A: 1-Gate Shared Start & Finish Closed-Circuit (0 intermediate gates, 2 laps)
+  // =========================================================================
+  {
+    const auto sc_resp = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", arenas[0].arena_id},
+            {"name", "1-Gate Shared Start-Finish Orbit"},
+            {"game_mode", {
+                {"mode_type", "race"},
+                {"topology", "closed_circuit"},
+                {"start_passage", {{"gate_node_id", "g_solo"}, {"direction", "forward"}}},
+                {"checkpoint_passages", nlohmann::json::array()},
+                {"finish_passage", {{"gate_node_id", "g_solo"}, {"direction", "forward"}}},
+                {"lap_count", 2},
+            }},
+            {"entities", nlohmann::json::array({
+                {{"instance_id", "g_solo"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"label", "Solo Start/Finish"},
+                 {"pos_enu_m", {10.0, 0.0, 1.8}},
+                 {"quat_enu_xyzw", {0.0, 0.0, 0.0, 1.0}}},
+            })},
+        }).dump()));
+    AR_EXPECT_TRUE(sc_resp["ok"].get<bool>());
+    const std::string sc_id = sc_resp["scenario"]["scenario_id"].get<std::string>();
+
+    const auto start_r = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/race/start",
+        nlohmann::json({
+            {"scenario_id", sc_id},
+            {"countdown_seconds", 0.0},
+            {"participants", nlohmann::json::array({{{"drone_id", d0}, {"pilot_id", p0}}})},
+        }).dump()));
+    AR_EXPECT_TRUE(start_r["ok"].get<bool>());
+    const std::string sid = start_r["session"]["session_id"].get<std::string>();
+
+    std::uint64_t fid = 1;
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1000000ULL, make_hdr(fid++, 1000000ULL, Eigen::Vector3d(5.0, 0.0, 1.8)));
+
+    // Pass 1 through Solo Gate (-X -> +X): MUST clear Start (seq 0) ONLY, NOT Finish (seq 1)!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1500000ULL, make_hdr(fid++, 1500000ULL, Eigen::Vector3d(9.5, 0.0, 1.8)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1510000ULL, make_hdr(fid++, 1510000ULL, Eigen::Vector3d(10.5, 0.0, 1.8)));
+    AR_EXPECT_TRUE(daemon.store().list_session_splits(sid).size() == 1u);
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).empty());
+
+    // Backing straight up through the aperture and flying forward WITHOUT circling outside the gate
+    // MUST NOT cheat the second split!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1800000ULL, make_hdr(fid++, 1800000ULL, Eigen::Vector3d(9.4, 0.0, 1.8)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2050000ULL, make_hdr(fid++, 2050000ULL, Eigen::Vector3d(10.6, 0.0, 1.8)));
+    AR_EXPECT_TRUE(daemon.store().list_session_splits(sid).size() == 1u);
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).empty());
+
+    // Orbit around the left side of the gate (y = +3.2m > hw = 1.65m -> re-arms latch!) and cross Pass 2
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2400000ULL, make_hdr(fid++, 2400000ULL, Eigen::Vector3d(10.0, 3.2, 1.8)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2700000ULL, make_hdr(fid++, 2700000ULL, Eigen::Vector3d(9.2, 0.0, 1.8)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2720000ULL, make_hdr(fid++, 2720000ULL, Eigen::Vector3d(10.8, 0.0, 1.8)));
+    AR_EXPECT_TRUE(daemon.store().list_session_splits(sid).size() == 2u);
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).size() == 1u);  // Lap 1 complete!
+    AR_EXPECT_TRUE(daemon.race_engine().has_active_session());           // Lap 2 now active!
+
+    // Powerloop over the top of the gate (z = +4.8m > 1.8 + 1.55m -> re-arms latch!) and cross Pass 3
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3200000ULL, make_hdr(fid++, 3200000ULL, Eigen::Vector3d(10.0, 0.0, 4.8)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3600000ULL, make_hdr(fid++, 3600000ULL, Eigen::Vector3d(9.2, 0.0, 1.8)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3620000ULL, make_hdr(fid++, 3620000ULL, Eigen::Vector3d(10.8, 0.0, 1.8)));
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).size() == 2u);  // Lap 2 complete!
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+  }
+
+  // =========================================================================
+  // PART B: Consecutive Powerloop + Reverse (-X) Portal Direction
+  // =========================================================================
+  {
+    const auto sc_resp = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", arenas[0].arena_id},
+            {"name", "Powerloop & Reverse Sprint"},
+            {"game_mode", {
+                {"mode_type", "time_trial"},
+                {"topology", "point_to_point"},
+                {"start_passage", {{"gate_node_id", "g_a"}, {"direction", "forward"}}},
+                {"checkpoint_passages", nlohmann::json::array({
+                    {{"gate_node_id", "g_a"},
+                     {"direction", "forward"},
+                     {"orbit_hint", "over_top_powerloop"}},
+                })},
+                {"finish_passage", {{"gate_node_id", "g_b"}, {"direction", "reverse"}}},
+                {"lap_count", 1},
+            }},
+            {"entities", nlohmann::json::array({
+                {{"instance_id", "g_a"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"pos_enu_m", {10.0, 0.0, 2.0}},
+                 {"quat_enu_xyzw", {0.0, 0.0, 0.0, 1.0}}},
+                {{"instance_id", "g_b"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"pos_enu_m", {22.0, 0.0, 2.0}},
+                 {"quat_enu_xyzw", {0.0, 0.0, 0.0, 1.0}}},
+            })},
+        }).dump()));
+    AR_EXPECT_TRUE(sc_resp["ok"].get<bool>());
+
+    const auto start_r = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/race/start",
+        nlohmann::json({
+            {"scenario_id", sc_resp["scenario"]["scenario_id"]},
+            {"countdown_seconds", 0.0},
+            {"participants", nlohmann::json::array({{{"drone_id", d0}, {"pilot_id", p0}}})},
+        }).dump()));
+    AR_EXPECT_TRUE(start_r["ok"].get<bool>());
+    const std::string sid = start_r["session"]["session_id"].get<std::string>();
+
+    std::uint64_t fid = 1;
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1000000ULL, make_hdr(fid++, 1000000ULL, Eigen::Vector3d(5.0, 0.0, 2.0)));
+    // Pass 1 through g_a (+X)
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1300000ULL, make_hdr(fid++, 1300000ULL, Eigen::Vector3d(9.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1320000ULL, make_hdr(fid++, 1320000ULL, Eigen::Vector3d(10.5, 0.0, 2.0)));
+    // Powerloop over top of g_a and Pass 2 through g_a (+X)
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1700000ULL, make_hdr(fid++, 1700000ULL, Eigen::Vector3d(10.0, 0.0, 5.2)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2000000ULL, make_hdr(fid++, 2000000ULL, Eigen::Vector3d(9.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2020000ULL, make_hdr(fid++, 2020000ULL, Eigen::Vector3d(10.5, 0.0, 2.0)));
+    AR_EXPECT_TRUE(daemon.store().list_session_splits(sid).size() == 2u);
+
+    // g_b is configured as REVERSE (-X_world)! Flying +X_world (21.5 -> 22.5) MUST NOT finish!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2500000ULL, make_hdr(fid++, 2500000ULL, Eigen::Vector3d(21.5, 4.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2700000ULL, make_hdr(fid++, 2700000ULL, Eigen::Vector3d(21.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2720000ULL, make_hdr(fid++, 2720000ULL, Eigen::Vector3d(22.5, 0.0, 2.0)));
+    AR_EXPECT_TRUE(daemon.race_engine().has_active_session());
+
+    // Flying in REVERSE (+X_world -> -X_world: 22.6 -> 21.4) clears Finish!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3100000ULL, make_hdr(fid++, 3100000ULL, Eigen::Vector3d(22.6, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3120000ULL, make_hdr(fid++, 3120000ULL, Eigen::Vector3d(21.4, 0.0, 2.0)));
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).size() == 1u);
+  }
+
+  // =========================================================================
+  // PART C: All 4 `CourseViolationPolicy` Enforcement Modes on Skipped Gate G1
+  // =========================================================================
+  auto run_skip_g1_test = [&](const std::string& policy_name) -> std::string {
+    const auto sc_resp = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", arenas[0].arena_id},
+            {"name", "Violation Test " + policy_name},
+            {"game_mode", {
+                {"mode_type", "race"},
+                {"topology", "point_to_point"},
+                {"violation_policy", policy_name},
+                {"penalty_seconds_per_skipped_gate", 5.0},
+                {"start_passage", {{"gate_node_id", "v_g0"}, {"direction", "forward"}}},
+                {"checkpoint_passages", nlohmann::json::array({
+                    {{"gate_node_id", "v_g1"}, {"direction", "forward"}},
+                })},
+                {"finish_passage", {{"gate_node_id", "v_g2"}, {"direction", "forward"}}},
+                {"lap_count", 1},
+            }},
+            {"entities", nlohmann::json::array({
+                {{"instance_id", "v_g0"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"pos_enu_m", {8.0, 0.0, 2.0}},
+                 {"quat_enu_xyzw", {0.0, 0.0, 0.0, 1.0}}},
+                {{"instance_id", "v_g1"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"pos_enu_m", {16.0, 6.0, 2.0}},
+                 {"quat_enu_xyzw", {0.0, 0.0, 0.0, 1.0}}},
+                {{"instance_id", "v_g2"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"pos_enu_m", {24.0, 0.0, 2.0}},
+                 {"quat_enu_xyzw", {0.0, 0.0, 0.0, 1.0}}},
+            })},
+        }).dump()));
+    AR_EXPECT_TRUE(sc_resp["ok"].get<bool>());
+
+    const auto start_r = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/race/start",
+        nlohmann::json({
+            {"scenario_id", sc_resp["scenario"]["scenario_id"]},
+            {"countdown_seconds", 0.0},
+            {"participants", nlohmann::json::array({{{"drone_id", d0}, {"pilot_id", p0}}})},
+        }).dump()));
+    AR_EXPECT_TRUE(start_r["ok"].get<bool>());
+    const std::string sid = start_r["session"]["session_id"].get<std::string>();
+
+    // Cross G0 at t=1.5s, SKIP G1 completely, and cross G2 directly at t=2.5s!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1000000ULL, make_hdr(1, 1000000ULL, Eigen::Vector3d(4.0, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1490000ULL, make_hdr(2, 1490000ULL, Eigen::Vector3d(7.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1510000ULL, make_hdr(3, 1510000ULL, Eigen::Vector3d(8.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2490000ULL, make_hdr(4, 2490000ULL, Eigen::Vector3d(23.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2510000ULL, make_hdr(5, 2510000ULL, Eigen::Vector3d(24.5, 0.0, 2.0)));
+    return sid;
+  };
+
+  // 1. Casual (No Penalty): completes run with ~1.50s raw duration (+0s), marked non-clean
+  {
+    const std::string sid = run_skip_g1_test("casual_no_penalty");
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+    const auto laps = daemon.store().list_session_laps(sid);
+    AR_EXPECT_TRUE(laps.size() == 1u);
+    AR_EXPECT_TRUE(!laps[0].is_clean_lap);
+    AR_EXPECT_NEAR(static_cast<double>(laps[0].lap_duration_us), 1500000.0, 15000.0);
+  }
+
+  // 2. Time Penalty Continue (+5.0s per skipped gate): completes run with 1.50s + 5.00s = 6.50s!
+  {
+    const std::string sid = run_skip_g1_test("time_penalty_continue");
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+    const auto laps = daemon.store().list_session_laps(sid);
+    AR_EXPECT_TRUE(laps.size() == 1u);
+    AR_EXPECT_TRUE(!laps[0].is_clean_lap);
+    AR_EXPECT_NEAR(static_cast<double>(laps[0].lap_duration_us), 6500000.0, 15000.0);
+  }
+
+  // 3. Kill Lap -> Proceed to Start Gate: lap is killed (0 laps), target resets to G0!
+  {
+    const std::string sid = run_skip_g1_test("kill_lap_proceed_to_start");
+    AR_EXPECT_TRUE(daemon.race_engine().has_active_session());
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).empty());
+    const auto snap = daemon.race_engine().snapshot_live_race_state();
+    AR_EXPECT_TRUE(snap["standings"][0]["next_gate_seq"].get<int>() == 0);
+    AR_EXPECT_TRUE(snap["standings"][0]["violation_count"].get<int>() == 1);
+
+    // Proceed back to Start Gate G0 -> G1 -> G2 to complete a clean valid lap!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3490000ULL, make_hdr(6, 3490000ULL, Eigen::Vector3d(7.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 3510000ULL, make_hdr(7, 3510000ULL, Eigen::Vector3d(8.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 4490000ULL, make_hdr(8, 4490000ULL, Eigen::Vector3d(15.5, 6.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 4510000ULL, make_hdr(9, 4510000ULL, Eigen::Vector3d(16.5, 6.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 5490000ULL, make_hdr(10, 5490000ULL, Eigen::Vector3d(23.5, 0.0, 2.0)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 5510000ULL, make_hdr(11, 5510000ULL, Eigen::Vector3d(24.5, 0.0, 2.0)));
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+    const auto laps = daemon.store().list_session_laps(sid);
+    AR_EXPECT_TRUE(laps.size() == 1u);
+    AR_EXPECT_TRUE(laps[0].is_clean_lap);
+    AR_EXPECT_NEAR(static_cast<double>(laps[0].lap_duration_us), 2000000.0, 15000.0);
+  }
+
+  // 4. Disqualify DNF: immediately marks participant "dnf" and finalizes session!
+  {
+    const std::string sid = run_skip_g1_test("disqualify_dnf");
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+    AR_EXPECT_TRUE(daemon.store().list_session_laps(sid).empty());
+    const auto det =
+        parse_resp(daemon.handle_http_request("GET", "/api/v1/sessions/" + sid + "/details", ""));
+    AR_EXPECT_TRUE(det["session"]["participants"][0]["status"].get<std::string>() == "dnf");
+  }
+
+  // =========================================================================
+  // PART D: Free Flight (0 gates required) & Battle Arena (Pickups + Capture Zone)
+  // =========================================================================
+  {
+    const auto ff_sc = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", arenas[0].arena_id},
+            {"name", "Zero-Gate Free Flight"},
+            {"game_mode", {{"mode_type", "free_flight"}}},
+            {"entities", nlohmann::json::array()},
+        }).dump()));
+    AR_EXPECT_TRUE(ff_sc["ok"].get<bool>());
+    const auto ff_start = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/race/start",
+        nlohmann::json({
+            {"scenario_id", ff_sc["scenario"]["scenario_id"]},
+            {"countdown_seconds", 0.0},
+            {"participants", nlohmann::json::array({{{"drone_id", d0}, {"pilot_id", p0}}})},
+        }).dump()));
+    AR_EXPECT_TRUE(ff_start["ok"].get<bool>());
+    daemon.race_engine().stop_or_abort_session(false);
+
+    // Battle Arena with Ordnance Spawner + Territory Capture Zone
+    const auto ba_sc = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", arenas[0].arena_id},
+            {"name", "Citadel KOTH"},
+            {"game_mode", {
+                {"mode_type", "battle_arena"},
+                {"score_limit", 2},
+                {"initial_ammo", 1},
+                {"pickup_spawners", nlohmann::json::array({{{"node_id", "pk_ord"}, {"cooldown_s", 5.0}}})},
+                {"capture_zones", nlohmann::json::array({{{"node_id", "cz_main"}, {"points_per_second", 4.0}}})},
+            }},
+            {"entities", nlohmann::json::array({
+                {{"instance_id", "pk_ord"},
+                 {"def_id", "pickup.ordnance_charge"},
+                 {"pos_enu_m", {8.0, 0.0, 1.5}}},
+                {{"instance_id", "cz_main"},
+                 {"def_id", "zone.capture_ring"},
+                 {"pos_enu_m", {14.0, 0.0, 0.0}}},
+            })},
+        }).dump()));
+    AR_EXPECT_TRUE(ba_sc["ok"].get<bool>());
+    const auto ba_start = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/race/start",
+        nlohmann::json({
+            {"scenario_id", ba_sc["scenario"]["scenario_id"]},
+            {"countdown_seconds", 0.0},
+            {"participants", nlohmann::json::array({{{"drone_id", d0}, {"pilot_id", p0}}})},
+        }).dump()));
+    AR_EXPECT_TRUE(ba_start["ok"].get<bool>());
+
+    // Fly through Ordnance pickup at (8, 0, 1.5) -> ammo increases 1 -> 3!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1000000ULL, make_hdr(1, 1000000ULL, Eigen::Vector3d(4.0, 0.0, 1.5)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1200000ULL, make_hdr(2, 1200000ULL, Eigen::Vector3d(8.0, 0.0, 1.5)));
+    AR_EXPECT_TRUE(
+        daemon.race_engine().snapshot_live_race_state()["standings"][0]["ammo_remaining"].get<int>() ==
+        3);
+
+    // Hold Capture Zone at (14, 0, 1.5) for 0.6s @ 4 pts/s = 2.4 pts >= score_limit 2 -> Victory!
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 1500000ULL, make_hdr(3, 1500000ULL, Eigen::Vector3d(14.0, 0.0, 1.5)));
+    daemon.race_engine().ingest_drone_pose_sample(
+        d0, 2100000ULL, make_hdr(4, 2100000ULL, Eigen::Vector3d(14.2, 0.0, 1.5)));
+    AR_EXPECT_TRUE(!daemon.race_engine().has_active_session());
+  }
+
+  // =========================================================================
+  // PART E: Multi-Scenario Persistence per Arena, Per-Scenario Manifests & Scenario Delete
+  // =========================================================================
+  {
+    // Register a second scanned Arena and confirm GET /api/v1/arenas orders most-recent scan first
+    ArenaRecord second_site = arenas[0];
+    second_site.arena_id.clear();
+    second_site.name = "Offline Home-Authoring Park Scan";
+    second_site.scanned_glb_path = (tmp / "offline_park_scan.glb").string();
+    {
+      std::ofstream glb_stub(second_site.scanned_glb_path, std::ios::binary);
+      glb_stub << "glTF";
+    }
+    AR_EXPECT_TRUE(daemon.store().upsert_arena(second_site));
+
+    const auto listed_arenas = parse_resp(daemon.handle_http_request("GET", "/api/v1/arenas", ""));
+    AR_EXPECT_TRUE(listed_arenas["arenas"].size() >= 2u);
+    AR_EXPECT_TRUE(
+        listed_arenas["arenas"][0]["arena_id"].get<std::string>() == second_site.arena_id);
+
+    // Author TWO distinct scenarios (a Race and a Battle Arena) on that same scanned world
+    const auto sc_race = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", second_site.arena_id},
+            {"name", "Home Park — Technical Race"},
+            {"game_mode", {
+                {"mode_type", "race"},
+                {"start_passage", {{"gate_node_id", "g1"}, {"direction", "forward"}}},
+                {"checkpoint_passages", nlohmann::json::array()},
+                {"finish_passage", {{"gate_node_id", "g1"}, {"direction", "forward"}}},
+                {"lap_count", 3},
+            }},
+            {"entities", nlohmann::json::array({
+                {{"instance_id", "g1"},
+                 {"def_id", "gate.precision_aperture"},
+                 {"pos_enu_m", {12.0, 0.0, 1.8}}},
+            })},
+        }).dump()));
+    AR_EXPECT_TRUE(sc_race["ok"].get<bool>());
+    const std::string race_scen_id = sc_race["scenario"]["scenario_id"].get<std::string>();
+    const std::string race_man_path =
+        sc_race["exported_scenario_manifest_path"].get<std::string>();
+    AR_EXPECT_TRUE(std::filesystem::exists(race_man_path));
+
+    const auto sc_battle = parse_resp(daemon.handle_http_request(
+        "POST",
+        "/api/v1/scenarios",
+        nlohmann::json({
+            {"arena_id", second_site.arena_id},
+            {"name", "Home Park — Citadel KOTH"},
+            {"game_mode", {
+                {"mode_type", "battle_arena"},
+                {"score_limit", 5},
+                {"capture_zones", nlohmann::json::array({{{"node_id", "z1"}, {"points_per_second", 1.0}}})},
+            }},
+            {"entities", nlohmann::json::array({
+                {{"instance_id", "z1"},
+                 {"def_id", "zone.capture_ring"},
+                 {"pos_enu_m", {14.0, 2.0, 0.0}}},
+            })},
+        }).dump()));
+    AR_EXPECT_TRUE(sc_battle["ok"].get<bool>());
+    const std::string battle_scen_id = sc_battle["scenario"]["scenario_id"].get<std::string>();
+    const std::string battle_man_path =
+        sc_battle["exported_scenario_manifest_path"].get<std::string>();
+    AR_EXPECT_TRUE(std::filesystem::exists(race_man_path));
+    AR_EXPECT_TRUE(std::filesystem::exists(battle_man_path));
+
+    // Filter scenarios by arena_id -> both coexist cleanly
+    const auto filtered = parse_resp(daemon.handle_http_request(
+        "GET", "/api/v1/scenarios?arena_id=" + second_site.arena_id, ""));
+    AR_EXPECT_TRUE(filtered["scenarios"].size() == 2u);
+
+    // Delete the Race scenario -> Battle scenario and scanned Arena remain intact!
+    const auto del_r = parse_resp(
+        daemon.handle_http_request("DELETE", "/api/v1/scenarios/" + race_scen_id, ""));
+    AR_EXPECT_TRUE(del_r["ok"].get<bool>());
+    AR_EXPECT_TRUE(!std::filesystem::exists(race_man_path));
+    AR_EXPECT_TRUE(std::filesystem::exists(battle_man_path));
+
+    const auto after_del = parse_resp(daemon.handle_http_request(
+        "GET", "/api/v1/scenarios?arena_id=" + second_site.arena_id, ""));
+    AR_EXPECT_TRUE(after_del["scenarios"].size() == 1u);
+    AR_EXPECT_TRUE(
+        after_del["scenarios"][0]["scenario_id"].get<std::string>() == battle_scen_id);
+  }
+
+  cleanup_temp_test_dir(tmp);
+}
+
 int main() {
   return ar_fpv::testing::run_all();
 }

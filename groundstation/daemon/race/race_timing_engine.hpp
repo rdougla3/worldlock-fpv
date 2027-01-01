@@ -19,20 +19,42 @@
 #include "../compositor/compositor_session_pool.hpp"
 #include "../db/groundstation_store.hpp"
 #include "../fleet/fleet_and_pilot_manager.hpp"
+#include "../scenario/scenario_game_modes.hpp"
 #include "virtual_entity_geometry.hpp"
 
 namespace ar_fpv::gsd {
 
-// Canonical fair portal hitbox (decoupled from visual breathing/contraction animation!)
+// Canonical fair directional portal hitbox (decoupled from visual breathing/contraction animation!)
 struct CanonicalGatePortal {
   int sequence_index = 0;
   std::string instance_id;
   std::string label;
+  PortalDirection direction = PortalDirection::kForward;
+  OrbitReturnHint orbit_hint = OrbitReturnHint::kAutoSideOrTop;
+  bool is_ellipse = false;
   Sophus::SE3d T_world_gate_enu{};
   Sophus::SE3d T_gate_from_world{};
   double half_width_m = 1.65;
   double half_height_m = 1.55;
   double clearance_margin_m = 0.12;
+};
+
+struct ActivePickupSpawnerState {
+  std::string node_id;
+  std::string def_id;
+  Eigen::Vector3d center_enu_m = Eigen::Vector3d::Zero();
+  double radius_m = 1.35;
+  double cooldown_s = 8.0;
+  std::uint64_t available_at_steady_us = 0;
+  std::uint64_t last_event_steady_us = 0;
+};
+
+struct ActiveCaptureZoneState {
+  std::string node_id;
+  Eigen::Vector3d base_enu_m = Eigen::Vector3d::Zero();
+  double radius_m = 5.5;
+  double height_m = 4.0;
+  double points_per_second = 1.0;
 };
 
 struct ParticipantLiveRaceState {
@@ -48,6 +70,20 @@ struct ParticipantLiveRaceState {
   std::uint64_t current_lap_start_steady_us = 0;
   std::uint64_t last_split_duration_us = 0;
   std::uint64_t current_lap_elapsed_us = 0;
+  std::uint64_t current_lap_penalty_us = 0;
+  bool current_lap_clean = true;
+  bool lap_restart_on_start_cross = false;
+
+  // Consecutive same-gate spatial excursion re-arming latch:
+  // Prevents a single gate traversal or plane jitter near x=0 from clearing two splits in a row!
+  bool next_passage_armed = true;
+  bool rearm_same_dir = true;
+  bool rearm_outside_aperture_seen = false;
+
+  // Battle Arena score & ordnance state
+  double battle_score = 0.0;
+  int ammo_remaining = 3;
+
   double current_speed_mps = 0.0;
   double lap_speed_accum = 0.0;
   std::uint64_t lap_speed_samples = 0;
@@ -67,7 +103,7 @@ struct ParticipantLiveRaceState {
   std::uint64_t sitl_frame_counter = 0;
 };
 
-// Future-proof Scenario Controller interface (v1: RaceScenarioController; v2: TimeAttack, Combat, etc.)
+// Polymorphic Scenario Controller interface (`race`, `time_trial`, `battle_arena`, `free_flight`)
 class IScenarioController {
  public:
   virtual ~IScenarioController() = default;
@@ -80,13 +116,13 @@ class RaceTimingEngine final : public IScenarioController {
 
   RaceTimingEngine(GroundstationStore& store, FleetAndPilotManager& fleet);
 
-  [[nodiscard]] std::string scenario_type() const override { return "race_v1"; }
+  [[nodiscard]] std::string scenario_type() const override { return active_mode_type_; }
 
   void set_event_broadcaster(EventBroadcastFn fn);
   void set_compositor_pool(CompositorSessionPool* pool) noexcept { comp_pool_ = pool; }
 
-  // Stages or immediately launches a race event session with matched Drone <-> Pilot assignments.
-  // Allows pilot assignments to be modified right before starting!
+  // Stages or immediately launches a polymorphic scenario session (`race`, `time_trial`,
+  // `battle_arena`, `free_flight`) with matched Drone <-> Pilot assignments.
   bool start_race_session(
       const std::string& scenario_id,
       const std::vector<SessionParticipantRecord>& participant_assignments,
@@ -96,7 +132,8 @@ class RaceTimingEngine final : public IScenarioController {
       std::string* out_error = nullptr);
 
   // Processes one high-rate (120 Hz SEI or MAVLink EKF) drone body pose sample and detects
-  // sub-millisecond forward portal crossings, gate-to-gate splits, and lap completions.
+  // sub-millisecond directional portal crossings, spatial excursion re-arming for double-pass
+  // powerloops/orbits, `CourseViolationPolicy` penalties, and pickup/zone interactions.
   void ingest_drone_pose_sample(
       const std::string& drone_id,
       std::uint64_t host_steady_us,
@@ -128,15 +165,25 @@ class RaceTimingEngine final : public IScenarioController {
   EventBroadcastFn broadcaster_;
 
   bool active_ = false;
+  std::string active_mode_type_ = "race";
   EventSessionRecord session_{};
   ArenaRecord arena_{};
   ScenarioRecord scenario_{};
+  RaceTopology race_topology_ = RaceTopology::kClosedCircuit;
+  StartTriggerKind start_trigger_ = StartTriggerKind::kCountdownGantryShutter;
+  CourseViolationPolicy violation_policy_ = CourseViolationPolicy::kTimePenaltyContinue;
+  double penalty_seconds_per_skipped_gate_ = 5.0;
+  bool penalize_wrong_way_traversal_ = false;
+  int lap_wrap_target_seq_ = 0;
   int target_laps_ = 3;
+  int battle_score_limit_ = 10;
   double countdown_remaining_s_ = 0.0;
   std::uint64_t race_go_steady_us_ = 0;
   int finished_count_ = 0;
 
   std::vector<CanonicalGatePortal> portals_;
+  std::vector<ActivePickupSpawnerState> active_pickups_;
+  std::vector<ActiveCaptureZoneState> active_zones_;
   std::vector<VirtualSceneEntity> animated_entities_;
   std::vector<Eigen::Vector3d> sitl_loop_waypoints_enu_;
   double sitl_loop_length_m_ = 1.0;

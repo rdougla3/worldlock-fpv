@@ -11,6 +11,7 @@ add_library(ar_fpv_gsd_lib
   fleet/fleet_and_pilot_manager.cpp
   mapping/tile_cache_service.cpp
   mapping/scan_orchestrator.cpp
+  scenario/scenario_game_modes.cpp
   race/race_timing_engine.cpp
   compositor/compositor_session_pool.cpp
   ipc/local_api_server.cpp
@@ -36,6 +37,7 @@ target_link_libraries(ar_fpv_gsd_lib PUBLIC
   ar_fpv_camera_models
   ar_fpv_compositor
   ar_fpv_peer_tracker
+  ar_fpv_visual_design
   ar_fpv_occlusion_static
   ar_fpv_presenter_drm
   ar_fpv_presenter_window

@@ -4,15 +4,19 @@ import type {
   DroneEntry,
   EntityDefinition,
   EventSessionSummary,
+  GameModeMetadataDescriptor,
   LiveDroneState,
   LiveRaceSnapshot,
+  ModeValidationReport,
   PilotProfile,
+  PrefabTemplate,
   RadioProfile,
   RaceGateSplit,
   RaceLap,
   ScanJobStatus,
   ScenarioEntity,
   ScenarioEntry,
+  ScenarioGameModeConfig,
   StationReadiness,
   StationSettings,
 } from '../types/groundstation';
@@ -175,6 +179,48 @@ export const gsdApi = {
   tileTemplateUrl: (provider: string) =>
     `${GSD_BASE_URL}/api/v1/tiles/${provider}/{z}/{x}/{y}`,
 
+  getAssetCatalog: () =>
+    requestJson<{
+      ok: boolean;
+      blueprints: EntityDefinition[];
+      prefabs: PrefabTemplate[];
+      game_modes: GameModeMetadataDescriptor[];
+    }>('/api/v1/assets/catalog'),
+  fetchAssetPreviewMeshWlm1: async (
+    defId: string,
+    queryParams?: Record<string, string | number>
+  ): Promise<ArrayBuffer> => {
+    const qs = queryParams
+      ? '?' +
+        Object.entries(queryParams)
+          .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+          .join('&')
+      : '';
+    const res = await fetch(
+      `${GSD_BASE_URL}/api/v1/assets/${encodeURIComponent(defId)}/preview-mesh${qs}`
+    );
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} fetching WLM1 preview mesh for ${defId}`);
+    }
+    return res.arrayBuffer();
+  },
+  instantiatePrefab: (
+    prefabId: string,
+    posEnuM: [number, number, number],
+    quatEnuXyzw: [number, number, number, number] = [0, 0, 0, 1]
+  ) =>
+    requestJson<{
+      ok: boolean;
+      prefab_id: string;
+      entities: ScenarioEntity[];
+    }>('/api/v1/prefabs/instantiate', {
+      method: 'POST',
+      body: JSON.stringify({
+        prefab_id: prefabId,
+        pos_enu_m: posEnuM,
+        quat_enu_xyzw: quatEnuXyzw,
+      }),
+    }),
   listEntityDefinitions: () =>
     requestJson<{ ok: boolean; entity_definitions: EntityDefinition[] }>(
       '/api/v1/entity-definitions'
@@ -182,29 +228,60 @@ export const gsdApi = {
   listScenarios: () =>
     requestJson<{ ok: boolean; scenarios: ScenarioEntry[] }>('/api/v1/scenarios'),
   upsertScenario: (scenario: Partial<ScenarioEntry>) =>
-    requestJson<{ ok: boolean; scenario: ScenarioEntry; exported_manifest_path: string }>(
-      '/api/v1/scenarios',
-      { method: 'POST', body: JSON.stringify(scenario) }
+    requestJson<{
+      ok: boolean;
+      scenario: ScenarioEntry;
+      exported_manifest_path: string;
+      exported_scenario_manifest_path?: string;
+    }>('/api/v1/scenarios', {
+      method: 'POST',
+      body: JSON.stringify(scenario),
+    }),
+  deleteScenario: (scenarioId: string) =>
+    requestJson<{ ok: boolean; deleted_scenario_id: string }>(
+      `/api/v1/scenarios/${encodeURIComponent(scenarioId)}`,
+      { method: 'DELETE' }
     ),
-  validateScenarioEntities: (arenaId: string, entities: ScenarioEntity[]) =>
+  validateScenarioEntities: (
+    arenaId: string,
+    entities: ScenarioEntity[],
+    options?: {
+      scenario_type?: string;
+      game_mode?: ScenarioGameModeConfig;
+      rules?: Record<string, unknown>;
+    }
+  ) =>
     requestJson<{
       ok: boolean;
       validation: {
         valid: boolean;
+        ready_to_launch?: boolean;
         area_m2: number;
         out_of_bounds_indices: number[];
         error_message: string;
+        mode_validation?: ModeValidationReport;
         entities: Array<{
           instance_id: string;
+          parent_id?: string;
+          node_kind?: string;
+          world_pos_enu_m?: [number, number, number];
           inside_geofence: boolean;
           boundary_clearance_m: number;
           terrain_z_enu_m: number;
           agl_m: number;
         }>;
       };
+      mode_validation?: ModeValidationReport;
+      resolved_game_mode?: ScenarioGameModeConfig;
     }>('/api/v1/scenarios/validate', {
       method: 'POST',
-      body: JSON.stringify({ arena_id: arenaId, entities }),
+      body: JSON.stringify({
+        arena_id: arenaId,
+        entities,
+        scenario_type: options?.scenario_type,
+        game_mode: options?.game_mode,
+        rules: options?.rules,
+      }),
     }),
 
   getRaceLobby: () =>
