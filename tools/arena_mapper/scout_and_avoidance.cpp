@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -118,7 +119,7 @@ float patch_zncc_census_cost(
 
   const std::uint32_t ca = census_a[static_cast<std::size_t>(ay * w + ax)];
   const std::uint32_t cb = census_b[static_cast<std::size_t>(byi * w + bxi)];
-  const int ham = __builtin_popcount(ca ^ cb);
+  const int ham = std::popcount(ca ^ cb);
   const float census_cost = static_cast<float>(ham) / 32.0f;
 
   std::array<float, 9> pa{};
@@ -179,7 +180,7 @@ float vertical_pole_spine_zncc_cost(
 
   const std::uint32_t ca = census_a[static_cast<std::size_t>(ay * w + ax)];
   const std::uint32_t cb = census_b[static_cast<std::size_t>(byi * w + bxi)];
-  const float census_cost = static_cast<float>(__builtin_popcount(ca ^ cb)) / 32.0f;
+  const float census_cost = static_cast<float>(std::popcount(ca ^ cb)) / 32.0f;
 
   const Eigen::Vector2d n_a(-up_uv_a.y(), up_uv_a.x());
   const Eigen::Vector2d n_b(-up_uv_b.y(), up_uv_b.x());
