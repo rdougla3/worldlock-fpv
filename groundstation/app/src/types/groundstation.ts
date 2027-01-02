@@ -227,6 +227,7 @@ export interface ScanJobStatus {
   total_keyframes: number;
   message: string;
   out_glb_path: string;
+  coverage_warnings?: string[];
   mesh_stats: Record<string, unknown>;
 }
 

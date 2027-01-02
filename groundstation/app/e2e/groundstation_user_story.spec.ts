@@ -79,6 +79,9 @@ test('Chronological 5-stage groundstation user story end-to-end against C++20 ar
     await expect(page.getByText('Stage 3 — Satellite Scan & 3D Mesh Builder')).toBeVisible();
     await page.getByTestId('preset-geofence-btn').click();
     await expect(page.getByText('VALID (0 violations)')).toBeVisible({ timeout: 8000 });
+    await expect(page.getByText('Hard Flight Geofence (+6 m)')).toBeVisible();
+    await expect(page.getByText('6S 3-Stage Scout Trajectory')).toBeVisible();
+    await expect(page.getByText('100%')).toBeVisible();
 
     // Trigger 3D Reconstruction Sequence & wait for desktop C++ SfM/MVS -> TSDF/QEM .glb build
     await page.getByTestId('commence-3d-scan-btn').click();

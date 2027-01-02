@@ -132,17 +132,24 @@ export const gsdApi = {
         valid: boolean;
         error?: string;
         area_m2?: number;
+        target_arena_area_m2?: number;
+        has_distinct_target_arena?: boolean;
+        auto_outer_buffer_m?: number;
         frontend_geojson?: Record<string, unknown>;
         mission?: {
           total_duration_s: number;
           total_distance_m: number;
           cruise_speed_mps: number;
+          resolved_scout_alt_m?: number;
           min_geofence_clearance_m: number;
           peak_omega_deg_s: number;
+          velocity_in_fov_compliance_pct?: number;
+          velocity_outside_fov_samples?: number;
           estimated_consumed_mah: number;
           estimated_remaining_soc_pct: number;
           keyframe_count: number;
           geofence_violations: number;
+          coverage_warnings?: string[];
           trajectory_lonlat_agl: Array<[number, number, number]>;
           trajectory_enu_m: Array<[number, number, number]>;
         };

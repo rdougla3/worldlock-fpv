@@ -382,14 +382,18 @@ std::vector<std::size_t> select_neighbor_keyframes(
     std::size_t i,
     int max_neighbors,
     double min_parallax_deg,
-    double max_parallax_deg) {
+    double max_parallax_deg,
+    bool high_alt_wide_scout = false) {
   const Eigen::Vector3d oi = kfs[i].T_world_cam.translation();
   const Eigen::Vector3d fwd_i = kfs[i].T_world_cam.so3().matrix().col(2);
-  // Nominal focal target ~6.5 m ahead so BOTH near-range (2.5-5 m) perimeter walls and mid-range
-  // (7-16 m) courtyard structures stay inside Nyquist-safe baseline bounds!
+  const double focal_r = high_alt_wide_scout ? 16.5 : 6.5;
+  const double max_bl = high_alt_wide_scout ? 16.5 : 7.2;
+  const double max_dz = high_alt_wide_scout ? 12.0 : 4.5;
+  const double ideal_bl = high_alt_wide_scout ? 4.60 : 2.10;
+  // Nominal focal target ~6.5 m ahead (16.5 m for high-altitude overhead scout)
   const Eigen::Vector3d down_bias_rdf = Eigen::Vector3d(0.0, 0.30, 0.954).normalized();
   const Eigen::Vector3d target_w =
-      oi + 6.5 * (kfs[i].T_world_cam.so3().matrix() * down_bias_rdf);
+      oi + focal_r * (kfs[i].T_world_cam.so3().matrix() * down_bias_rdf);
 
   struct ScoredIdx {
     double score = -1.0;
@@ -402,13 +406,13 @@ std::vector<std::size_t> select_neighbor_keyframes(
     if (j == i) continue;
     const Eigen::Vector3d oj = kfs[j].T_world_cam.translation();
     const double baseline = (oj - oi).norm();
-    if (baseline < 0.60 || baseline > 7.2) continue;
+    if (baseline < 0.60 || baseline > max_bl) continue;
     const double dz_alt = std::abs(oj.z() - oi.z());
-    if (dz_alt > 4.5) continue;
+    if (dz_alt > max_dz) continue;
 
     const Eigen::Vector3d fwd_j = kfs[j].T_world_cam.so3().matrix().col(2);
     const double fwd_dot = fwd_i.dot(fwd_j);
-    if (fwd_dot < 0.35) continue;
+    if (fwd_dot < (high_alt_wide_scout ? 0.18 : 0.35)) continue;
 
     const Eigen::Vector3d ri = (target_w - oi).normalized();
     const Eigen::Vector3d rj = (target_w - oj).normalized();
@@ -416,7 +420,7 @@ std::vector<std::size_t> select_neighbor_keyframes(
     const double gamma_deg = std::acos(cos_g) * kRadToDeg;
     if (gamma_deg < min_parallax_deg || gamma_deg > max_parallax_deg) continue;
 
-    const double ideal_b_diff = std::abs(baseline - 2.10);
+    const double ideal_b_diff = std::abs(baseline - ideal_bl);
     const double idx_gap = static_cast<double>((j > i) ? (j - i) : (i - j));
     const double temporal_bonus = 1.0 / (1.0 + 0.012 * idx_gap);
     const double alt_bonus = 1.0 / (1.0 + 0.25 * dz_alt);
@@ -1513,10 +1517,11 @@ OrientedPointCloudEnu RtkFisheyeSfmFrontend::reconstruct_point_cloud(
   }
 
   // Precompute neighbor lists for every keyframe
+  const bool high_alt_wide_scout = (cfg.max_depth_m > 30.0);
   std::vector<std::vector<std::size_t>> kf_neighbors(kfs.size());
   for (std::size_t i = 0; i < kfs.size(); ++i) {
     kf_neighbors[i] = select_neighbor_keyframes(
-        kfs, i, cfg.max_neighbor_views, cfg.min_parallax_deg, cfg.max_parallax_deg);
+        kfs, i, cfg.max_neighbor_views, cfg.min_parallax_deg, cfg.max_parallax_deg, high_alt_wide_scout);
   }
 
   // 3-Stage Inverse-Depth Coarse-to-Medium-to-UltraFine Sweep:
@@ -1965,8 +1970,9 @@ OrientedPointCloudEnu RtkFisheyeSfmFrontend::reconstruct_point_cloud(
                     static_cast<std::size_t>(static_cast<int>(vc) * w + static_cast<int>(uc));
                 if (cfg.enable_specular_glare_rejection && tgt.spec_score[tgt_px] > 0.58f) continue;
 
+                const double max_scale_r = high_alt_wide_scout ? 5.8 : 3.2;
                 const double scale_r =
-                    std::clamp((r_hyp / kR0) * (coarse_basis[nk].p_tgt_z_at_r0 / p_tgt.norm()), 0.25, 3.2);
+                    std::clamp((r_hyp / kR0) * (coarse_basis[nk].p_tgt_z_at_r0 / p_tgt.norm()), 0.25, max_scale_r);
                 const Eigen::Vector2d d1 = scale_r * coarse_basis[nk].duv1_at_r0;
                 const Eigen::Vector2d d2 = scale_r * coarse_basis[nk].duv2_at_r0;
 
@@ -2264,11 +2270,20 @@ OrientedPointCloudEnu RtkFisheyeSfmFrontend::reconstruct_point_cloud(
               }
 
               // 3.6 cm near-wall floor (absorbs +-1.5 cm RTK camera jitter on 3.3 m close walls so
-              // South/North walls keep 100% of their 26k points!) + 5.8 cm far-field ceiling!
+              // South/North walls keep 100% of their 26k points!) + 5.8 cm far-field ceiling
+              // (scaled cleanly when `depth_consistency_rel_tol > 0.015` for 35 cm coarse scout voxel maps!)
+              const double max_rel_cap =
+                  (cfg.depth_consistency_rel_tol > 0.015)
+                      ? std::max(0.058, 24.0 * cfg.depth_consistency_rel_tol)
+                      : 0.058;
+              const double max_near_cap =
+                  (cfg.depth_consistency_rel_tol > 0.015)
+                      ? std::max(0.078, 32.0 * cfg.depth_consistency_rel_tol)
+                      : 0.078;
               const double rel_tol =
-                  std::clamp(cfg.depth_consistency_rel_tol * r_proj, 0.036, 0.058);
+                  std::clamp(cfg.depth_consistency_rel_tol * r_proj, 0.036, max_rel_cap);
               const double near_tol =
-                  std::clamp(1.50 * cfg.depth_consistency_rel_tol * r_proj, 0.048, 0.078);
+                  std::clamp(1.50 * cfg.depth_consistency_rel_tol * r_proj, 0.048, max_near_cap);
               const float n_dot = n_i.dot(depth_maps[j].normal_enu[j_near_idx]);
               bool geom_match = false;
               double r_cand_along_i = static_cast<double>(ri);
@@ -2283,7 +2298,7 @@ OrientedPointCloudEnu RtkFisheyeSfmFrontend::reconstruct_point_cloud(
                 const double denom = n_i_d.dot(ray_w_i);
                 if (std::abs(denom) > 0.22) {
                   const double rc = n_i_d.dot(p_j_exact - o_i_d) / denom;
-                  if (std::abs(rc - ri) <= 0.038) r_cand_along_i = rc;
+                  if (std::abs(rc - ri) <= std::max(0.038, 0.65 * max_rel_cap)) r_cand_along_i = rc;
                 }
               } else if (!has_bilinear && std::abs(rj_eval - r_proj) <= near_tol &&
                          std::abs(fgx - jx_near) <= 0.45 && std::abs(fgy - jy_near) <= 0.45 &&

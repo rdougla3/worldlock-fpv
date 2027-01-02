@@ -19,13 +19,15 @@ struct ScanJobStatus {
   bool running = false;
   std::string arena_id;
   std::string drone_id;
-  std::string stage = "idle";  // "idle" | "preflight" | "uploading" | "scanning_airborne" |
-                               // "sfm_mvs" | "tsdf_qem" | "completed" | "aborted" | "failed"
+  std::string stage = "idle";  // "idle" | "preflight" | "uploading" | "periscope_climb" |
+                               // "overhead_scout" | "scanning_airborne" | "sfm_mvs" |
+                               // "tsdf_qem" | "completed" | "aborted" | "failed"
   double progress_pct = 0.0;
   std::size_t captured_keyframes = 0;
   std::size_t total_keyframes = 0;
   std::string message;
   std::string out_glb_path;
+  std::vector<std::string> coverage_warnings;
   nlohmann::json mesh_stats = nlohmann::json::object();
 };
 

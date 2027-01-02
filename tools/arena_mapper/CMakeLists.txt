@@ -7,6 +7,7 @@ if(nlohmann_json_FOUND)
     rtk_fisheye_sfm.cpp
     mesh_reconstructor_decimator.cpp
     compound_arena_simulator.cpp
+    scout_and_avoidance.cpp
     mesh_accuracy_evaluator.cpp
   )
   target_include_directories(ar_fpv_arena_mapper_lib PUBLIC

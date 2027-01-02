@@ -561,9 +561,26 @@ def populate_compound_urban_park_usd_stage(
     dome.CreateIntensityAttr(680.0)
     dome.CreateColorAttr(Gf.Vec3f(0.70, 0.83, 0.98))
 
-    # 2. High-altitude Cloud-Shadow Gobo Slabs (above camera max height at z = 42 m so they cast
-    #    real moving RTX raytraced cloud shadows across terrain & buildings without ever entering FOV!)
-    UsdGeom.Xform.Define(stage, "/World/Arena/CloudShadowRig")
+    # 2. High-altitude Cloud-Shadow Gobo Slabs (parent Xform shifted along the DistantLight sun-ray
+    #    vector up to z = 264 m so local z = 44 m child slabs cast the exact same moving RTX cloud
+    #    shadows across terrain & buildings without hovering as 44 m blocks inside uptilted FOV!)
+    cloud_rig = UsdGeom.Xform.Define(stage, "/World/Arena/CloudShadowRig")
+    to_sun_dir = (
+        sun_xf.ComputeLocalToWorldTransform(0.0)
+        .TransformDir(Gf.Vec3d(0.0, 0.0, 1.0))
+        .GetNormalized()
+    )
+    cloud_dz_m = 220.0
+    sun_shift_scale = cloud_dz_m / max(0.25, float(to_sun_dir[2]))
+    rig_xf = UsdGeom.Xformable(cloud_rig.GetPrim())
+    rig_xf.ClearXformOpOrder()
+    rig_xf.AddTranslateOp().Set(
+        Gf.Vec3d(
+            float(to_sun_dir[0]) * sun_shift_scale,
+            float(to_sun_dir[1]) * sun_shift_scale,
+            cloud_dz_m,
+        )
+    )
     cloud_ops = []
     for ci, (cx0, cy0, sx, sy) in enumerate(
         ((-12.0, -6.0, 14.0, 11.0), (14.0, 5.0, 16.0, 12.0), (34.0, -8.0, 13.0, 10.0))

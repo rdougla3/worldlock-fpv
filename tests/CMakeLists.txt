@@ -128,6 +128,16 @@ if(TARGET ar_fpv_perf_analyzer_lib)
   endif()
 endif()
 
+if(TARGET ar_fpv_arena_mapper_lib)
+  add_executable(test_mapping_collision_avoidance test_mapping_collision_avoidance.cpp)
+  target_link_libraries(test_mapping_collision_avoidance PRIVATE
+    ar_fpv_arena_mapper_lib
+    ar_fpv_camera_models
+    ar_fpv_interfaces
+  )
+  add_test(NAME test_mapping_collision_avoidance COMMAND test_mapping_collision_avoidance)
+endif()
+
 if(TARGET ar_fpv_arena_mapper_lib AND AR_FPV_ENABLE_VULKAN)
   add_executable(test_arena_mapper test_arena_mapper.cpp)
   target_link_libraries(test_arena_mapper PRIVATE

@@ -14,6 +14,7 @@
 #include "compound_arena_simulator.hpp"
 #include "mesh_reconstructor_decimator.hpp"
 #include "rtk_fisheye_sfm.hpp"
+#include "scout_and_avoidance.hpp"
 #include "virtual_entity_geometry.hpp"
 
 namespace ar_fpv::gsd {
@@ -53,7 +54,6 @@ void ScanOrchestrator::seed_starter_arena_if_empty(const std::string& repo_root_
   ar.max_alt_enu_m = gt.geofence.max_alt_enu_m();
   ar.safety_inset_m = gt.geofence.safety_inset_m();
 
-  // Link pre-generated .glb if available on workstation so 3D World Editor works immediately too
   if (!repo_root_hint.empty()) {
     const std::filesystem::path candidate1 =
         std::filesystem::path(repo_root_hint) /
@@ -73,7 +73,6 @@ void ScanOrchestrator::seed_starter_arena_if_empty(const std::string& repo_root_
     }
   }
   if (ar.scanned_glb_path.empty()) {
-    // Export clean decimated starter .glb from CompoundUrbanParkSimulator mesh in < 25 ms
     const std::filesystem::path starter_glb =
         std::filesystem::path(arenas_dir_) / "starter_urban_park.glb";
     std::string err;
@@ -86,10 +85,10 @@ void ScanOrchestrator::seed_starter_arena_if_empty(const std::string& repo_root_
       {"final_triangles", gt.gt_mesh_enu.indices.size() / 3u},
       {"coordinate_frame", "ENU_meters"},
       {"source", "starter_urban_park"},
+      {"coverage_warnings", nlohmann::json::array()},
   };
   store_.upsert_arena(ar);
 
-  // Seed a starter 4-gate race scenario demonstrating BOTH ground-snapped & elevated 3D gates!
   ScenarioRecord sc{};
   sc.arena_id = ar.arena_id;
   sc.name = "Urban-Park 3D Slalom & High Dive (v1 Race)";
@@ -151,12 +150,34 @@ bool ScanOrchestrator::build_arena_geofence(
     std::string* out_err) const {
   if (!arena_spec.geofence_geojson.empty()) {
     if (out_geofence.load_from_geojson_or_enu_string(arena_spec.geofence_geojson, out_err)) {
-      // Re-apply explicit altitude ceiling / safety inset / pad datum overrides if provided
-      const auto verts = out_geofence.vertices_ccw_enu();
+      const auto outer_verts = out_geofence.vertices_ccw_enu();
+      const auto target_verts = out_geofence.target_arena_vertices_ccw_enu();
+      const bool distinct_target = out_geofence.has_distinct_target_arena();
+      const double auto_buf = out_geofence.auto_outer_buffer_m();
       ar_fpv::mapping::Wgs84Datum datum{
           arena_spec.pad_lat_deg, arena_spec.pad_lon_deg, arena_spec.pad_alt_ellipsoid_m};
+      if (distinct_target && auto_buf > 1e-4) {
+        return out_geofence.set_from_target_arena_with_outer_buffer(
+            target_verts,
+            auto_buf,
+            arena_spec.min_alt_enu_m,
+            arena_spec.max_alt_enu_m,
+            arena_spec.safety_inset_m,
+            datum,
+            out_err);
+      }
+      if (distinct_target) {
+        return out_geofence.set_from_dual_enu_polygons(
+            target_verts,
+            outer_verts,
+            arena_spec.min_alt_enu_m,
+            arena_spec.max_alt_enu_m,
+            arena_spec.safety_inset_m,
+            datum,
+            out_err);
+      }
       return out_geofence.set_from_enu_polygon(
-          verts,
+          outer_verts,
           arena_spec.min_alt_enu_m,
           arena_spec.max_alt_enu_m,
           arena_spec.safety_inset_m,
@@ -187,28 +208,35 @@ nlohmann::json ScanOrchestrator::preview_geofence_and_trajectory(
 
   nlohmann::json path_wgs84 = nlohmann::json::array();
   nlohmann::json path_enu = nlohmann::json::array();
-  const std::size_t step = std::max<std::size_t>(1u, plan.samples.size() / 220u);
+  const std::size_t step = std::max<std::size_t>(1u, plan.samples.size() / 240u);
   for (std::size_t i = 0; i < plan.samples.size(); i += step) {
     const auto& p = plan.samples[i].p_enu_body_m;
     const Eigen::Vector3d llh = ar_fpv::mapping::local_enu_to_wgs84(gf.pad_datum(), p);
-    path_wgs84.push_back({llh.y(), llh.x(), p.z()});  // GeoJSON [lon, lat, alt_agl]
+    path_wgs84.push_back({llh.y(), llh.x(), p.z()});
     path_enu.push_back({p.x(), p.y(), p.z()});
   }
 
   return {
       {"valid", true},
       {"area_m2", gf.area_m2()},
+      {"target_arena_area_m2", gf.target_arena_area_m2()},
+      {"has_distinct_target_arena", gf.has_distinct_target_arena()},
+      {"auto_outer_buffer_m", gf.auto_outer_buffer_m()},
       {"frontend_geojson", nlohmann::json::parse(gf.export_frontend_geojson(), nullptr, false)},
       {"mission", {
           {"total_duration_s", plan.total_duration_s},
           {"total_distance_m", plan.total_distance_m},
           {"cruise_speed_mps", plan.chosen_cruise_speed_mps},
+          {"resolved_scout_alt_m", plan.resolved_scout_alt_m},
           {"min_geofence_clearance_m", plan.min_geofence_clearance_m},
           {"peak_omega_deg_s", plan.peak_omega_deg_s},
+          {"velocity_in_fov_compliance_pct", plan.velocity_in_fov_compliance_pct},
+          {"velocity_outside_fov_samples", plan.velocity_outside_fov_samples},
           {"estimated_consumed_mah", plan.estimated_consumed_mah},
           {"estimated_remaining_soc_pct", plan.estimated_remaining_soc_pct},
           {"keyframe_count", plan.keyframe_count},
           {"geofence_violations", plan.geofence_violation_samples},
+          {"coverage_warnings", plan.coverage_warnings},
           {"trajectory_lonlat_agl", std::move(path_wgs84)},
           {"trajectory_enu_m", std::move(path_enu)},
       }},
@@ -253,13 +281,14 @@ nlohmann::json ScanOrchestrator::validate_scenario_entities(
       placements.push_back(vp);
     }
 
-    const double bdist = gf.signed_distance_to_boundary_m(world_p.x(), world_p.y());
+    const double bdist = gf.signed_distance_to_target_arena_m(world_p.x(), world_p.y());
     const double terrain_z =
         ar_fpv::mapping::CompoundUrbanParkSimulator::terrain_height_enu(world_p.x(), world_p.y());
     const double agl_m = world_p.z() - terrain_z;
     const bool inside_alt =
         node.is_group || ((world_p.z() >= gf.min_alt_enu_m()) && (world_p.z() <= gf.max_alt_enu_m()));
-    const bool inside_xy = node.is_group ? (bdist >= 0.0) : (bdist >= brad);
+    const bool inside_xy =
+        node.is_group ? (bdist >= 0.0) : (bdist >= std::max(0.25, 0.5 * brad));
 
     per_entity.push_back({
         {"instance_id", node.raw.instance_id},
@@ -279,6 +308,7 @@ nlohmann::json ScanOrchestrator::validate_scenario_entities(
       {"valid", val.valid},
       {"pad_inside", val.pad_inside},
       {"area_m2", val.signed_area_m2},
+      {"target_arena_area_m2", val.target_arena_area_m2},
       {"perimeter_m", val.perimeter_m},
       {"pad_clearance_m", val.pad_clearance_m},
       {"out_of_bounds_indices", val.out_of_bounds_entity_ids},
@@ -346,7 +376,7 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
     status_.drone_id = drone_id;
     status_.stage = "preflight";
     status_.progress_pct = 3.0;
-    status_.message = "Verifying RTK Fixed, Pad Lock, and 6S battery reserve...";
+    status_.message = "Verifying RTK Fixed, Pad Lock, Velocity-in-FOV, and 6S battery reserve...";
   }
 
   ArenaRecord arena_copy = *arena_opt;
@@ -368,62 +398,16 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
       if (bcast) bcast("scan_progress", payload);
     };
 
-    update_status("preflight", 6.0, "Pad Origin Ritual & RTK Fixed verified. Planning oblique mission...");
+    update_status(
+        "preflight", 6.0,
+        "Pad Origin Ritual & RTK Fixed verified. Planning 3-stage Periscope + Scout mission...");
 
     ar_fpv::mapping::MappingPlannerConfig pcfg{};
-    pcfg.target_max_duration_s = high_density_quality ? 380.0 : 280.0;
+    pcfg.target_max_duration_s = high_density_quality ? 405.0 : 310.0;
     if (!high_density_quality) {
-      // Preserve ~2.35 m contiguous stereo baseline so >=3-view MVS parallax always overlaps
       pcfg.grid_line_spacing_m = 5.6;
       pcfg.keyframe_translation_step_m = 2.35;
       pcfg.keyframe_rotation_step_deg = 15.5;
-    }
-    const auto plan = ar_fpv::mapping::MappingFlightPlanner::plan_mission(gf, pcfg);
-    if (!plan.valid) {
-      finish_fail("failed", "Flight planner rejected geofence: " + plan.error_message);
-      return;
-    }
-
-    update_status(
-        "uploading", 12.0,
-        "Uploading " + std::to_string(plan.keyframe_count) + "-keyframe 6S oblique plan to drone...",
-        0, plan.keyframe_count);
-
-    if (!drone_id.empty()) {
-      fleet_.set_drone_armed_and_mode(drone_id, true, true, "SCANNING");
-    }
-
-    // Animate drone scan flight telemetry along planned trajectory samples
-    const std::size_t n_anim = std::min<std::size_t>(16u, std::max<std::size_t>(1u, plan.samples.size()));
-    for (std::size_t step = 0; step < n_anim; ++step) {
-      if (abort_requested_.load()) {
-        finish_fail("aborted", "Operator aborted 3D scan — executing RTL to Launch Pad.");
-        return;
-      }
-      const std::size_t s_idx = (step * (plan.samples.size() - 1u)) / std::max<std::size_t>(1u, n_anim - 1u);
-      const auto& samp = plan.samples[s_idx];
-      if (!drone_id.empty()) {
-        const Eigen::Quaterniond q(samp.R_enu_flu);
-        fleet_.update_drone_kinematics(
-            drone_id,
-            {samp.p_enu_body_m.x(), samp.p_enu_body_m.y(), samp.p_enu_body_m.z()},
-            {samp.v_enu_body_mps.x(), samp.v_enu_body_mps.y(), samp.v_enu_body_mps.z()},
-            {q.x(), q.y(), q.z(), q.w()},
-            -0.35);
-      }
-      const std::size_t kf_now = ( (step + 1u) * plan.keyframe_count ) / n_anim;
-      update_status(
-          "scanning_airborne",
-          14.0 + 34.0 * (static_cast<double>(step + 1u) / static_cast<double>(n_anim)),
-          "Airborne oblique fisheye scan in progress (" + std::to_string(kf_now) + "/" +
-              std::to_string(plan.keyframe_count) + " FSYNC keyframes)...",
-          kf_now, plan.keyframe_count);
-      std::this_thread::sleep_for(std::chrono::milliseconds(35));
-    }
-
-    if (abort_requested_.load()) {
-      finish_fail("aborted", "Operator aborted 3D scan.");
-      return;
     }
 
     auto gt_env = ar_fpv::mapping::CompoundUrbanParkSimulator::build_ground_truth(false);
@@ -436,16 +420,115 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
       gt_env.intrinsics.cx *= 0.5;
       gt_env.intrinsics.cy *= 0.5;
     }
+
+    const auto preview_plan = ar_fpv::mapping::MappingFlightPlanner::plan_mission(gf, pcfg);
+    if (!preview_plan.valid) {
+      finish_fail("failed", "Flight planner rejected geofence: " + preview_plan.error_message);
+      return;
+    }
+
+    update_status(
+        "uploading", 10.0,
+        "Uploading 3-stage FOV-safe scout & oblique plan to drone...",
+        0, preview_plan.keyframe_count);
+
+    if (!drone_id.empty()) {
+      fleet_.set_drone_armed_and_mode(drone_id, true, true, "SCANNING");
+    }
+
+    // Animate 3-stage flight progress (periscope_climb -> overhead_scout -> scanning_airborne)
+    const std::size_t n_anim =
+        std::min<std::size_t>(16u, std::max<std::size_t>(1u, preview_plan.samples.size()));
+    for (std::size_t step = 0; step < n_anim; ++step) {
+      if (abort_requested_.load()) {
+        finish_fail("aborted", "Operator aborted 3D scan — executing RTL to Launch Pad.");
+        return;
+      }
+      const std::size_t s_idx =
+          (step * (preview_plan.samples.size() - 1u)) / std::max<std::size_t>(1u, n_anim - 1u);
+      const auto& samp = preview_plan.samples[s_idx];
+      if (!drone_id.empty()) {
+        const Eigen::Quaterniond q(samp.R_enu_flu);
+        fleet_.update_drone_kinematics(
+            drone_id,
+            {samp.p_enu_body_m.x(), samp.p_enu_body_m.y(), samp.p_enu_body_m.z()},
+            {samp.v_enu_body_mps.x(), samp.v_enu_body_mps.y(), samp.v_enu_body_mps.z()},
+            {q.x(), q.y(), q.z(), q.w()},
+            -0.35);
+      }
+      const std::size_t kf_now = ((step + 1u) * preview_plan.keyframe_count) / n_anim;
+      const std::string ui_stage =
+          (samp.phase == "periscope_climb")
+              ? "periscope_climb"
+              : ((samp.phase == "overhead_scout") ? "overhead_scout" : "scanning_airborne");
+      const std::string stage_desc =
+          (ui_stage == "periscope_climb")
+              ? "Phase 0 Periscope Climb over Launch Pad (detecting max canopy ceiling)..."
+              : ((ui_stage == "overhead_scout")
+                     ? "Phase 1 Overhead Coarse Scout (carving 3D free-space voxel envelope)..."
+                     : "Phase 2 Top-Down Carved Oblique Scan + Motion-Stereo/TTC Guard (" +
+                           std::to_string(kf_now) + "/" +
+                           std::to_string(preview_plan.keyframe_count) + " keyframes)...");
+      update_status(
+          ui_stage,
+          12.0 + 36.0 * (static_cast<double>(step + 1u) / static_cast<double>(n_anim)),
+          stage_desc,
+          kf_now,
+          preview_plan.keyframe_count);
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    }
+
+    if (abort_requested_.load()) {
+      finish_fail("aborted", "Operator aborted 3D scan.");
+      return;
+    }
+
     ar_fpv::mapping::SyntheticCaptureOptions cap_opts{};
-    auto keyframes =
-        ar_fpv::mapping::CompoundUrbanParkSimulator::capture_mapping_keyframes(gt_env, plan, cap_opts);
-    if (!high_density_quality && keyframes.size() > 150u) {
-      // Keep contiguous keyframes so consecutive stereo pairs preserve 2.35 m parallax overlap
-      keyframes.resize(150u);
+    std::vector<ar_fpv::mapping::CapturedMappingKeyframe> keyframes;
+    std::vector<std::string> warnings = preview_plan.coverage_warnings;
+    double resolved_scout_alt_m = preview_plan.resolved_scout_alt_m;
+    std::size_t carved_wps = preview_plan.carved_or_rerouted_waypoints;
+    std::size_t brake_events = 0;
+
+    if (high_density_quality) {
+      const auto cl = ar_fpv::mapping::ClosedLoopMappingFlightRunner::execute_three_stage_mission(
+          gt_env, pcfg, cap_opts);
+      keyframes = cl.captured_full_res_keyframes;
+      warnings = cl.coverage_warnings;
+      resolved_scout_alt_m = cl.resolved_scout_alt_m;
+      carved_wps = cl.phase2_carved_waypoints;
+      brake_events = cl.hard_brake_events;
+    } else {
+      ar_fpv::mapping::PlannedMappingMission fast_plan = preview_plan;
+      if (fast_plan.keyframe_sample_indices.size() > 160u) {
+        // Sample 8 contiguous 20-keyframe stereo bursts (~1.3 m baseline inside each burst)
+        // distributed across Phase 1 & Phase 2 tiers so fast UI scans reconstruct cleanly!
+        std::vector<std::size_t> bursts;
+        bursts.reserve(160u);
+        const std::size_t n_tot = fast_plan.keyframe_sample_indices.size();
+        constexpr std::size_t kNumBursts = 8u;
+        constexpr std::size_t kBurstLen = 20u;
+        const std::size_t start_off = std::min<std::size_t>(24u, n_tot / 10u);
+        const std::size_t usable = (n_tot > start_off + kBurstLen) ? (n_tot - start_off - kBurstLen) : 0u;
+        for (std::size_t b = 0; b < kNumBursts; ++b) {
+          const std::size_t base =
+              start_off + (usable * b) / std::max<std::size_t>(1u, kNumBursts - 1u);
+          for (std::size_t j = 0; j < kBurstLen && (base + j) < n_tot; ++j) {
+            if (bursts.empty() || fast_plan.keyframe_sample_indices[base + j] > bursts.back()) {
+              bursts.push_back(fast_plan.keyframe_sample_indices[base + j]);
+            }
+          }
+        }
+        fast_plan.keyframe_sample_indices = std::move(bursts);
+        fast_plan.keyframe_count = fast_plan.keyframe_sample_indices.size();
+      }
+      keyframes = ar_fpv::mapping::CompoundUrbanParkSimulator::capture_mapping_keyframes(
+          gt_env, fast_plan, cap_opts);
     }
 
     if (!drone_id.empty()) {
-      fleet_.update_drone_kinematics(drone_id, {0.0, 0.0, 0.08}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 1.0});
+      fleet_.update_drone_kinematics(
+          drone_id, {0.0, 0.0, 0.08}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 1.0});
       fleet_.set_drone_armed_and_mode(drone_id, false, false, "STANDBY");
     }
 
@@ -465,7 +548,8 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
     scfg.max_neighbor_views = high_density_quality ? 7 : 6;
     scfg.bundle_iterations = high_density_quality ? 5 : 3;
     const auto cloud =
-        ar_fpv::mapping::RtkFisheyeSfmFrontend::reconstruct_point_cloud(keyframes, gt_env.intrinsics, scfg);
+        ar_fpv::mapping::RtkFisheyeSfmFrontend::reconstruct_point_cloud(
+            keyframes, gt_env.intrinsics, scfg);
 
     if (abort_requested_.load()) {
       finish_fail("aborted", "Operator aborted mesh reconstruction.");
@@ -480,7 +564,8 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
     ar_fpv::mapping::MeshReconstructorConfig mcfg{};
     mcfg.tsdf_voxel_size_m = high_density_quality ? 0.050 : 0.120;
     mcfg.target_max_triangles = high_density_quality ? 215000 : 65000;
-    const auto rec = ar_fpv::mapping::ArenaMeshReconstructor::reconstruct_and_decimate(cloud, gf, mcfg);
+    const auto rec =
+        ar_fpv::mapping::ArenaMeshReconstructor::reconstruct_and_decimate(cloud, gf, mcfg);
     if (!rec.valid) {
       finish_fail("failed", "3D TSDF/QEM reconstruction failed: " + rec.error_message);
       return;
@@ -507,6 +592,11 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
         {"planar_hole_voxels_filled", rec.planar_hole_voxels_filled},
         {"pre_decimation_triangles", rec.pre_decimation_triangles},
         {"final_triangles", rec.final_triangles},
+        {"resolved_scout_alt_m", resolved_scout_alt_m},
+        {"velocity_in_fov_compliance_pct", preview_plan.velocity_in_fov_compliance_pct},
+        {"carved_or_rerouted_waypoints", carved_wps},
+        {"avoidance_hard_brakes", brake_events},
+        {"coverage_warnings", warnings},
         {"out_glb_path", out_glb},
     };
 
@@ -515,7 +605,6 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
     arena_copy.geofence_geojson = gf.export_frontend_geojson();
     store_.upsert_arena(arena_copy);
 
-    // Ensure at least one scenario exists for this newly scanned arena
     if (store_.list_scenarios(arena_copy.arena_id).empty()) {
       ScenarioRecord sc{};
       sc.arena_id = arena_copy.arena_id;
@@ -532,9 +621,13 @@ bool ScanOrchestrator::start_3d_reconstruction_sequence(
       status_.stage = "completed";
       status_.progress_pct = 100.0;
       status_.out_glb_path = out_glb;
+      status_.coverage_warnings = warnings;
       status_.mesh_stats = stats;
       status_.message =
-          "3D Arena Mesh ready (" + std::to_string(rec.final_triangles) + " triangles in ENU_meters).";
+          "3D Arena Mesh ready (" + std::to_string(rec.final_triangles) +
+          " triangles in ENU_meters" +
+          (warnings.empty() ? ")."
+                            : ", " + std::to_string(warnings.size()) + " coverage warning(s)).");
       payload = status_to_json(status_);
       bcast = broadcaster_;
     }
@@ -575,6 +668,7 @@ nlohmann::json ScanOrchestrator::status_to_json(const ScanJobStatus& s) {
       {"total_keyframes", s.total_keyframes},
       {"message", s.message},
       {"out_glb_path", s.out_glb_path},
+      {"coverage_warnings", s.coverage_warnings},
       {"mesh_stats", s.mesh_stats},
   };
 }

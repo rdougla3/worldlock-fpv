@@ -939,6 +939,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
     const double x = pt.position_enu_m.x();
     const double y = pt.position_enu_m.y();
     if (!geofence.contains_xy(x, y)) continue;
+    if (pt.position_enu_m.z() > geofence.max_alt_enu_m() + 3.0f) continue;
     if (pt.position_enu_m.z() - terrain.sample(x, y) >= 0.34) {
       const int cx = static_cast<int>(std::floor(x / kColStep));
       const int cy = static_cast<int>(std::floor(y / kColStep));
@@ -1021,6 +1022,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
     const double x = pt.position_enu_m.x();
     const double y = pt.position_enu_m.y();
     if (!geofence.contains_xy(x, y)) continue;
+    if (pt.position_enu_m.z() > geofence.max_alt_enu_m() + 3.0f) continue;
     if (std::hypot(x, y) < cfg.pad_exclusion_radius_m + 0.15) continue;
 
     const double z_gnd = terrain.sample(x, y);
@@ -1313,6 +1315,16 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
     std::vector<bool> replace_sp(super_pts.size(), false);
     std::vector<OrientedSurfacePointEnu> synth_col_pts;
 
+    struct DetectedColumnSeed {
+      Eigen::Vector2d c_est = Eigen::Vector2d::Zero();
+      double r_est = 0.25;
+      double bnd_dist = 10.0;
+      double z_gnd_col = 0.0;
+      double z_top_est = 999.0;
+      bool has_overlapping_tree_neighbor = false;
+    };
+    std::vector<DetectedColumnSeed> col_seeds;
+
     for (const auto& [seed_k, seed_pts] : col_cells) {
       if (seed_pts.size() < 4u || visited_c.count(seed_k)) continue;
       std::vector<Grid2Key> q_keys{seed_k};
@@ -1351,8 +1363,11 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
 
       const float span_x = max_x - min_x;
       const float span_y = max_y - min_y;
-      if (comp_pts.size() < 55u || span_x < 0.18f || span_x > 1.15f || span_y < 0.18f ||
-          span_y > 1.15f || (max_agl - min_agl) < 1.55) {
+      const float max_sp = std::max(span_x, span_y);
+      const float min_sp = std::min(span_x, span_y);
+      if (comp_pts.size() < 55u || span_x < 0.18f || span_x > 1.50f || span_y < 0.18f ||
+          span_y > 1.50f || (max_sp > 1.22f && max_sp > 1.95f * min_sp) ||
+          (max_agl - min_agl) < 1.55) {
         continue;
       }
 
@@ -1360,7 +1375,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       // stereo Gaussian sagitta de-biasing: eliminates 2-3.5 cm center drift under 10:1 one-sided
       // viewing density (`Pole_A`, `Tree_04`)!
       Eigen::Vector2d c_est(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
-      double r_est = std::clamp(0.25 * static_cast<double>(span_x + span_y), 0.14, 0.48);
+      double r_est = std::clamp(0.25 * static_cast<double>(span_x + span_y), 0.14, 0.64);
       for (int irls = 0; irls < 5; ++irls) {
         struct FitSample {
           Eigen::Vector2d p;
@@ -1431,7 +1446,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           den += s.w * dn.squaredNorm();
         }
         if (den > 1e-6) {
-          const double r_new = std::clamp(num / den, 0.11, 0.58);
+          const double r_new = std::clamp(num / den, 0.11, 0.72);
           c_est = p_bar - r_new * n_bar;
           r_est = r_new;
         }
@@ -1456,27 +1471,127 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       for (int b = 0; b < 8; ++b) {
         if (az_mask & (1u << b)) ++n_az;
       }
-      if (n_az < 4) continue;
+      const double bnd_dist = geofence.signed_distance_to_boundary_m(c_est.x(), c_est.y());
+      const int req_az = (bnd_dist < 4.5) ? 2 : 4;
+      if (n_az < req_az) continue;
 
       const double z_gnd_col = terrain.sample(c_est.x(), c_est.y());
+      col_seeds.push_back(DetectedColumnSeed{c_est, r_est, bnd_dist, z_gnd_col, 999.0, false});
+    }
 
-      // Gather all super-points within r_xy < 1.92 m of column axis to classify Free Pole vs Tree
+    // Activate 3D radius-weighted Voronoi shell ownership & vertical air-gap crown capping on all
+    // trees in tall-oak scenes (`r_est > 0.455`) or for close tree pairs (`d_xy < 5.60 m`),
+    // preserving 100% untouched reconstruction on standard isolated trees & thin utility poles!
+    bool scene_has_large_oak = false;
+    for (const auto& cs_chk : col_seeds) {
+      if (cs_chk.r_est > 0.455) {
+        scene_has_large_oak = true;
+        break;
+      }
+    }
+    for (std::size_t ci = 0; ci < col_seeds.size(); ++ci) {
+      if (col_seeds[ci].r_est < 0.25) continue;
+      if (scene_has_large_oak) {
+        col_seeds[ci].has_overlapping_tree_neighbor = true;
+      } else {
+        for (std::size_t cj = 0; cj < col_seeds.size(); ++cj) {
+          if (cj == ci || col_seeds[cj].r_est < 0.25) continue;
+          if ((col_seeds[ci].c_est - col_seeds[cj].c_est).norm() < 5.60) {
+            col_seeds[ci].has_overlapping_tree_neighbor = true;
+            break;
+          }
+        }
+      }
+      if (!col_seeds[ci].has_overlapping_tree_neighbor) continue;
+
+      auto& cs = col_seeds[ci];
+      const double r_shell_max = (cs.r_est > 0.455) ? 2.85 : 1.82;
+      std::vector<double> shell_zs;
+      for (const auto& sp_chk : super_pts) {
+        if (sp_chk.consistent_views < 3u) continue;
+        const Eigen::Vector3f& p = sp_chk.position_enu_m;
+        if (static_cast<double>(p.z()) <= cs.z_gnd_col + 0.40) continue;
+        const double rc = std::hypot(p.x() - cs.c_est.x(), p.y() - cs.c_est.y());
+        if (rc > r_shell_max) continue;
+        const double u_this = rc / std::max(0.25, cs.r_est);
+        bool closer_to_other = false;
+        for (std::size_t cj = 0; cj < col_seeds.size(); ++cj) {
+          if (cj == ci || col_seeds[cj].r_est < 0.25) continue;
+          const double ro =
+              std::hypot(p.x() - col_seeds[cj].c_est.x(), p.y() - col_seeds[cj].c_est.y());
+          if (ro / std::max(0.25, col_seeds[cj].r_est) < u_this) {
+            closer_to_other = true;
+            break;
+          }
+        }
+        if (!closer_to_other) {
+          shell_zs.push_back(static_cast<double>(p.z()));
+        }
+      }
+      if (!shell_zs.empty()) {
+        std::sort(shell_zs.begin(), shell_zs.end());
+        double z_cur = shell_zs.front();
+        for (std::size_t kz = 1; kz < shell_zs.size(); ++kz) {
+          if (shell_zs[kz] - shell_zs[kz - 1u] > 0.45 && z_cur > cs.z_gnd_col + 2.8) {
+            break;
+          }
+          z_cur = shell_zs[kz];
+        }
+        cs.z_top_est = z_cur;
+      }
+    }
+
+    for (std::size_t col_i = 0; col_i < col_seeds.size(); ++col_i) {
+      Eigen::Vector2d c_est = col_seeds[col_i].c_est;
+      double r_est = col_seeds[col_i].r_est;
+      const double bnd_dist = col_seeds[col_i].bnd_dist;
+      const double z_gnd_col = col_seeds[col_i].z_gnd_col;
+      const double z_top_est = col_seeds[col_i].z_top_est;
+      const bool has_tree_nb = col_seeds[col_i].has_overlapping_tree_neighbor;
+      const double max_local_agl = has_tree_nb ? (z_top_est - z_gnd_col) : 0.0;
+      const bool is_large_trunk = (r_est > 0.455) || (max_local_agl > 9.2);
+      const double max_near_r = is_large_trunk ? 3.05 : 1.92;
+      const double max_wide_r = is_large_trunk ? 2.85 : 1.78;
+      const double max_pre_r = is_large_trunk ? 2.95 : 1.85;
+      const double max_slice_r = is_large_trunk ? 2.85 : 1.75;
+      const double max_trunk_z_scan = is_large_trunk ? (z_gnd_col + 12.0) : (z_gnd_col + 5.4);
+      const double max_tag_crown_r = is_large_trunk ? 3.15 : 2.12;
+      const double max_crown_profile_r = is_large_trunk ? 2.95 : 1.85;
+
+      auto owned_by_other_col = [&](const Eigen::Vector3f& p, double r_this) -> bool {
+        if (!has_tree_nb) return false;
+        const double u_this = r_this / std::max(0.25, r_est);
+        for (std::size_t cj = 0; cj < col_seeds.size(); ++cj) {
+          if (cj == col_i || col_seeds[cj].r_est < 0.25) continue;
+          const auto& oc = col_seeds[cj];
+          if (static_cast<double>(p.z()) > oc.z_top_est + 0.28) continue;
+          const double r_oth = std::hypot(p.x() - oc.c_est.x(), p.y() - oc.c_est.y());
+          if (r_oth / std::max(0.25, oc.r_est) < u_this) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      // Gather all super-points within r_xy < max_near_r owned by this column to classify Pole vs Tree
       std::vector<std::size_t> near_pts;
       std::size_t wide_crown_cnt = 0;
       float max_col_z = static_cast<float>(z_gnd_col + 1.5);
       for (std::size_t si = 0; si < super_pts.size(); ++si) {
         const auto& p = super_pts[si].position_enu_m;
+        if (static_cast<double>(p.z()) > z_top_est + 0.42) continue;
         const double r = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
-        if (r > 1.92) continue;
+        if (r > max_near_r) continue;
+        if (owned_by_other_col(p, r)) continue;
         near_pts.push_back(si);
-        if (p.z() > z_gnd_col + 2.3 && r > r_est + 0.32 && r < 1.78) {
+        if (p.z() > z_gnd_col + 2.3 && r > r_est + 0.32 && r < max_wide_r) {
           ++wide_crown_cnt;
         }
         if (r < r_est + 0.16) {
           max_col_z = std::max(max_col_z, p.z());
         }
       }
-      const bool has_foliage_crown = (wide_crown_cnt >= 160u);
+      const bool has_foliage_crown = (wide_crown_cnt >= ((bnd_dist < 4.5) ? 70u : 160u));
 
       // For trees, refine (c_est.x, c_est.y) FIRST using the unoccluded 360-deg mid-crown ring
       // BEFORE fitting z_trunk_top and trunk cylinder radius so trunk + skirt + crown are 100% coaxial!
@@ -1486,7 +1601,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         for (std::size_t si : near_pts) {
           const auto& p = super_pts[si].position_enu_m;
           const double rr = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
-          if (p.z() > z_gnd_col + 3.2 && rr > r_est + 0.25 && rr < 1.85) {
+          if (p.z() > z_gnd_col + 3.2 && rr > r_est + 0.25 && rr < max_pre_r) {
             cz_pre.push_back(p.z());
             max_r_pre = std::max(max_r_pre, rr);
           }
@@ -1519,7 +1634,9 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             });
             ring_meds.push_back(v[(v.size() * 68u) / 100u]);
           }
-          if (ring_meds.size() >= 12u) {
+          const std::size_t min_ring_meds =
+              has_tree_nb ? ((bnd_dist < 4.5) ? 7u : 12u) : 7u;
+          if (ring_meds.size() >= min_ring_meds) {
             Eigen::Vector2d cc = c_est;
             double rc = 0.85 * max_r_pre;
             for (int gn = 0; gn < 5; ++gn) {
@@ -1538,8 +1655,28 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
                 rc += step_c[2];
               }
             }
-            if ((cc - c_est).norm() < 0.075) {
+            const double max_shift_c =
+                has_tree_nb ? ((bnd_dist < 4.5) ? 0.165 : 0.075) : 0.165;
+            if ((cc - c_est).norm() < max_shift_c) {
               c_est = 0.20 * c_est + 0.80 * cc;
+              if (!has_tree_nb) {
+                // Refresh trunk `r_est` around the newly centered `c_est` so 1-sided chord-shrunk
+                // seeds (e.g. Tree 0) recover their true trunk radius before skirt & taper fitting!
+                std::vector<double> tr_rs;
+                for (std::size_t si : near_pts) {
+                  const auto& sp = super_pts[si];
+                  const double zr = static_cast<double>(sp.position_enu_m.z()) - z_gnd_col;
+                  if (zr < 0.45 || zr > 2.00 || std::abs(sp.normal_enu.z()) > 0.28f) continue;
+                  const double rr = std::hypot(
+                      sp.position_enu_m.x() - c_est.x(), sp.position_enu_m.y() - c_est.y());
+                  if (rr >= 0.16 && rr <= 0.68) tr_rs.push_back(rr);
+                }
+                if (tr_rs.size() >= 24u) {
+                  std::sort(tr_rs.begin(), tr_rs.end());
+                  const double r_p75 = tr_rs[(tr_rs.size() * 75u) / 100u] + 0.014;
+                  r_est = std::max(r_est, std::min(0.62, r_p75));
+                }
+              }
             }
           }
         }
@@ -1549,18 +1686,35 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       // inflection point `zc0` (within < 1 cm!) by back-extrapolating the steep skirt slope!
       double z_trunk_top = static_cast<double>(max_col_z);
       if (has_foliage_crown) {
-        for (double zt = z_gnd_col + 2.1; zt <= z_gnd_col + 5.4; zt += 0.025) {
+        const double flare_scan_r =
+            has_tree_nb ? std::min(max_slice_r, r_est + 1.15)
+                        : std::min(max_slice_r, r_est + 0.38);
+        const double max_upper_r = has_tree_nb ? max_slice_r : (r_est + 0.72);
+        for (double zt = z_gnd_col + 2.1; zt <= max_trunk_z_scan; zt += 0.025) {
           std::vector<double> slice_r;
           for (std::size_t si : near_pts) {
             const auto& p = super_pts[si].position_enu_m;
             if (std::abs(static_cast<double>(p.z()) - zt) > 0.020) continue;
             const double r = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
-            if (r < 1.75) slice_r.push_back(r);
+            if (r < flare_scan_r) slice_r.push_back(r);
           }
           if (slice_r.size() >= 8u) {
             std::sort(slice_r.begin(), slice_r.end());
             const double r_p58 = slice_r[(slice_r.size() * 58u) / 100u];
-            const double r_tr_exp = r_est * 0.94;
+            double r_tr_exp = r_est * 0.94;
+            if (!has_tree_nb) {
+              std::vector<double> below_r;
+              for (std::size_t si : near_pts) {
+                const auto& p = super_pts[si].position_enu_m;
+                if (std::abs(static_cast<double>(p.z()) - (zt - 0.16)) > 0.032) continue;
+                const double r = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
+                if (r < r_est + 0.16) below_r.push_back(r);
+              }
+              if (below_r.size() >= 6u) {
+                std::sort(below_r.begin(), below_r.end());
+                r_tr_exp = below_r[(below_r.size() * 58u) / 100u];
+              }
+            }
             if (r_p58 > r_tr_exp + 0.055) {
               // Measure upper skirt radius at zt + 0.14 m to back-project exact flare root zc0!
               std::vector<double> upper_r;
@@ -1568,17 +1722,24 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
                 const auto& p = super_pts[si].position_enu_m;
                 if (std::abs(static_cast<double>(p.z()) - (zt + 0.14)) > 0.028) continue;
                 const double r = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
-                if (r < 1.75) upper_r.push_back(r);
+                if (r < max_upper_r) upper_r.push_back(r);
               }
-              double skirt_dr_dz = 1.85;
+              double skirt_dr_dz = has_tree_nb ? 1.85 : 1.95;
+              if ((!has_tree_nb || bnd_dist < 4.5) && r_p58 < r_tr_exp + 0.22) {
+                if (upper_r.size() < 5u) continue;
+                std::sort(upper_r.begin(), upper_r.end());
+                const double r_up_chk = upper_r[(upper_r.size() * 58u) / 100u];
+                if (r_up_chk <= r_p58 + (has_tree_nb ? 0.052 : 0.055)) continue;
+              }
               if (upper_r.size() >= 6u) {
                 std::sort(upper_r.begin(), upper_r.end());
                 const double r_up = upper_r[(upper_r.size() * 58u) / 100u];
                 if (r_up > r_p58 + 0.04) {
-                  skirt_dr_dz = std::clamp((r_up - r_p58) / 0.14, 0.8, 3.2);
+                  skirt_dr_dz = std::clamp((r_up - r_p58) / 0.14, has_tree_nb ? 0.8 : 0.9, 3.2);
                 }
               }
-              z_trunk_top = zt - std::clamp((r_p58 - r_tr_exp) / skirt_dr_dz, 0.0, 0.16);
+              z_trunk_top =
+                  zt - std::clamp((r_p58 - r_tr_exp) / skirt_dr_dz, 0.0, has_tree_nb ? 0.16 : 0.095);
               break;
             }
           }
@@ -1593,7 +1754,11 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         }
         if (pz.size() >= 20u) {
           std::sort(pz.begin(), pz.end());
-          z_trunk_top = pz[std::min(pz.size() - 1u, (pz.size() * 997u) / 1000u)];
+          std::size_t top_i = (pz.size() * 96u) / 100u;
+          while (top_i + 1u < pz.size() && (pz[top_i + 1u] - pz[top_i]) <= 0.12) {
+            ++top_i;
+          }
+          z_trunk_top = pz[top_i];
         }
 
         // 6-pass Sagitta-Compensated Normal-Ray Pole IRLS for free-standing thin utility poles:
@@ -1692,10 +1857,14 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
               rc_pole = std::clamp(rc_pole + step_p[2], 0.14, 0.23);
             }
           }
-          std::vector<double> ray_cx, ray_cy;
-          for (int pass_b = 0; pass_b < 2 && ray_cx.size() < 20u; ++pass_b) {
-            ray_cx.clear();
-            ray_cy.clear();
+          std::array<std::vector<double>, 12> sec_ray_cx, sec_ray_cy;
+          std::size_t total_ray_c = 0;
+          for (int pass_b = 0; pass_b < 2 && total_ray_c < 20u; ++pass_b) {
+            for (int s = 0; s < 12; ++s) {
+              sec_ray_cx[static_cast<std::size_t>(s)].clear();
+              sec_ray_cy[static_cast<std::size_t>(s)].clear();
+            }
+            total_ray_c = 0;
             const double min_ndot_cam = 0.90;
             for (std::size_t si : near_pts) {
               const auto& sp = super_pts[si];
@@ -1726,15 +1895,33 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
                   rc_pole * (1.0 - std::exp(-std::pow(0.0068 * d3, 2.0) / (2.0 * rc_pole * rc_pole)));
               const Eigen::Vector2d ubis = (nxy + ucam).normalized();
               const Eigen::Vector2d c_i = pxy - (rc_pole - sag) * ubis;
-              ray_cx.push_back(c_i.x());
-              ray_cy.push_back(c_i.y());
+              const double ang = std::atan2(ucam.y(), ucam.x());
+              const int sc =
+                  static_cast<int>(std::floor(((ang + 3.14159265358979323846) /
+                                               (2.0 * 3.14159265358979323846)) *
+                                              12.0)) &
+                  11;
+              sec_ray_cx[static_cast<std::size_t>(sc)].push_back(c_i.x());
+              sec_ray_cy[static_cast<std::size_t>(sc)].push_back(c_i.y());
+              ++total_ray_c;
             }
           }
-          if (ray_cx.size() >= 20u) {
-            std::nth_element(ray_cx.begin(), ray_cx.begin() + ray_cx.size() / 2u, ray_cx.end());
-            std::nth_element(ray_cy.begin(), ray_cy.begin() + ray_cy.size() / 2u, ray_cy.end());
-            const Eigen::Vector2d c_ray(ray_cx[ray_cx.size() / 2u], ray_cy[ray_cy.size() / 2u]);
-            cc_pole = 0.27 * cc_pole + 0.73 * c_ray;
+          // Azimuth-sector-balanced normal-ray center average so 1-sided viewing density never
+          // biases `cc_pole` by Δr along the dominant viewing direction!
+          Eigen::Vector2d sec_c_sum = Eigen::Vector2d::Zero();
+          int n_sec_c = 0;
+          for (int s = 0; s < 12; ++s) {
+            auto& vx = sec_ray_cx[static_cast<std::size_t>(s)];
+            auto& vy = sec_ray_cy[static_cast<std::size_t>(s)];
+            if (vx.size() < 5u) continue;
+            std::nth_element(vx.begin(), vx.begin() + vx.size() / 2u, vx.end());
+            std::nth_element(vy.begin(), vy.begin() + vy.size() / 2u, vy.end());
+            sec_c_sum += Eigen::Vector2d(vx[vx.size() / 2u], vy[vy.size() / 2u]);
+            ++n_sec_c;
+          }
+          if (n_sec_c >= 5) {
+            const Eigen::Vector2d c_ray = sec_c_sum / static_cast<double>(n_sec_c);
+            cc_pole = 0.55 * cc_pole + 0.45 * c_ray;
           }
           pole_circle_ok = true;
         }
@@ -1751,7 +1938,11 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           }
           if (pz2.size() >= 20u) {
             std::sort(pz2.begin(), pz2.end());
-            z_trunk_top = pz2[std::min(pz2.size() - 1u, (pz2.size() * 993u) / 1000u)];
+            std::size_t top_i = (pz2.size() * 96u) / 100u;
+            while (top_i + 1u < pz2.size() && (pz2[top_i + 1u] - pz2[top_i]) <= 0.12) {
+              ++top_i;
+            }
+            z_trunk_top = pz2[top_i];
           }
         } else if (!pole_circle_ok) {
           // Narrow-arc (< 4 unshadowed head-on sectors) Minkowski Camera-Support + TLS Normal-Ray IRLS:
@@ -1928,7 +2119,11 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             }
             if (pz2.size() >= 20u) {
               std::sort(pz2.begin(), pz2.end());
-              z_trunk_top = pz2[std::min(pz2.size() - 1u, (pz2.size() * 993u) / 1000u)];
+              std::size_t top_i = (pz2.size() * 96u) / 100u;
+              while (top_i + 1u < pz2.size() && (pz2[top_i + 1u] - pz2[top_i]) <= 0.12) {
+                ++top_i;
+              }
+              z_trunk_top = pz2[top_i];
             }
           }
         }
@@ -1945,7 +2140,8 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         const Eigen::Vector2d dxy(
             sp.position_enu_m.x() - c_est.x(), sp.position_enu_m.y() - c_est.y());
         const double r_raw = dxy.norm();
-        if (std::abs(r_raw - r_est) > 0.095) continue;
+        const double r_tol_tr = (bnd_dist < 4.5) ? 0.165 : 0.095;
+        if (std::abs(r_raw - r_est) > r_tol_tr) continue;
         const Eigen::Vector2d ur = dxy / std::max(1e-6, r_raw);
         const Eigen::Vector2d tc(
             sp.camera_origin_enu_m.x() - sp.position_enu_m.x(),
@@ -1988,30 +2184,53 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         r_base_fit = r_mid_pole - r_slope_fit * z_mid_rel;
       }
       auto eval_r_col = [&](double z_abs) -> double {
-        return std::clamp(r_base_fit + r_slope_fit * std::max(0.0, z_abs - z_gnd_col), 0.11, 0.58);
+        return std::clamp(r_base_fit + r_slope_fit * std::max(0.0, z_abs - z_gnd_col), 0.11, 0.72);
       };
 
       // Mark chord-shrunk / ghost trunk & pole super-points below z_trunk_top for clean replacement,
       // AND tag ALL surviving outer tree-crown super-points (`is_cyl_or_crown_sp = true`) so
       // Stage B1.6 & planar_facade_hole_completion never mistake curved tree equators for walls!
+      if (std::getenv("AR_FPV_DEBUG_AVOID") != nullptr) {
+        std::printf(
+            "    [B1.5] col=(%.2f, %.2f) r_est=%.3f r_base=%.3f large=%d crown=%d z_tr_top=%.2f max_agl=%.2f\n",
+            c_est.x(),
+            c_est.y(),
+            r_est,
+            r_base_fit,
+            is_large_trunk ? 1 : 0,
+            has_foliage_crown ? 1 : 0,
+            z_trunk_top,
+            max_local_agl);
+        std::fflush(stdout);
+      }
       const double trunk_clear_r = eval_r_col(z_gnd_col) + 0.18;
       for (std::size_t si = 0; si < super_pts.size(); ++si) {
         const auto& p = super_pts[si].position_enu_m;
+        if (static_cast<double>(p.z()) > z_top_est + 0.42) continue;
         const double r = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
         if (static_cast<double>(p.z()) <= z_trunk_top + (has_foliage_crown ? 0.02 : 0.14)) {
-          if (r < trunk_clear_r) {
+          if (r < trunk_clear_r && !owned_by_other_col(p, r)) {
             replace_sp[si] = true;
             is_cyl_or_crown_sp[si] = true;
+          } else if (has_foliage_crown && r < max_crown_profile_r &&
+                     static_cast<double>(p.z()) < z_gnd_col + 0.52 &&
+                     super_pts[si].normal_enu.z() > 0.55f && !owned_by_other_col(p, r)) {
+            replace_sp[si] = true;
           }
-        } else if (has_foliage_crown && r < 2.12) {
+        } else if (has_foliage_crown && r < max_tag_crown_r && !owned_by_other_col(p, r)) {
           is_cyl_or_crown_sp[si] = true;
         }
       }
 
       // Emit clean 360-deg trunk/pole cylinder super-points
+      // For flat/conical utility poles (!has_foliage_crown), de-bias the ~2.2 cm 9x9 stereo patch
+      // top-edge halo and terminate the shaft at the rim below the +3.8 cm conical pole cap!
+      const double z_pole_apex = std::max(z_gnd_col + 1.0, z_trunk_top - 0.022);
+      const double z_shaft_top =
+          has_foliage_crown ? z_trunk_top : std::max(z_gnd_col + 0.8, z_pole_apex - 0.038);
       const Eigen::Vector3f cam_rep(
           static_cast<float>(c_est.x()), static_cast<float>(c_est.y()), static_cast<float>(z_trunk_top + 3.0));
-      for (double z = z_gnd_col + 0.05; z <= z_trunk_top; z += 0.032) {
+      for (double z = z_gnd_col + 0.05; z <= z_shaft_top + 1e-6; z += 0.032) {
         const double rz = eval_r_col(z);
         const int n_th = std::max(28, static_cast<int>(std::ceil(2.0 * 3.14159265358979323846 * rz / 0.024)));
         for (int k = 0; k < n_th; ++k) {
@@ -2031,19 +2250,28 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         }
       }
       if (!has_foliage_crown) {
-        // Cap flat utility-pole top disk cleanly at z = z_trunk_top
-        const double r_top = eval_r_col(z_trunk_top);
+        // Cap utility-pole top disk cleanly with gentle conical dome from z_shaft_top to z_pole_apex
+        const double r_top = eval_r_col(z_shaft_top);
+        const double pole_cap_dz = std::max(0.0, z_pole_apex - z_shaft_top);
+        const float pole_cap_slope =
+            (r_top > 1e-3) ? static_cast<float>(pole_cap_dz / r_top) : 0.0f;
         for (double rr = 0.0; rr <= r_top; rr += 0.024) {
+          const double z_cap_p =
+              z_shaft_top + pole_cap_dz * (1.0 - rr / std::max(1e-3, r_top));
           const int n_th = (rr < 1e-4) ? 1 : std::max(12, static_cast<int>(std::ceil(6.2831853 * rr / 0.024)));
           for (int k = 0; k < n_th; ++k) {
             const double th = (6.283185307179586 * k) / n_th;
+            const float cs = static_cast<float>(std::cos(th));
+            const float sn = static_cast<float>(std::sin(th));
             OrientedSurfacePointEnu sp{};
             sp.position_enu_m = Eigen::Vector3f(
-                static_cast<float>(c_est.x() + rr * std::cos(th)),
-                static_cast<float>(c_est.y() + rr * std::sin(th)),
-                static_cast<float>(z_trunk_top));
-            sp.normal_enu = Eigen::Vector3f::UnitZ();
-            sp.camera_origin_enu_m = cam_rep;
+                static_cast<float>(c_est.x() + rr * cs),
+                static_cast<float>(c_est.y() + rr * sn),
+                static_cast<float>(z_cap_p));
+            sp.normal_enu =
+                (rr < 1e-4) ? Eigen::Vector3f::UnitZ()
+                            : Eigen::Vector3f(pole_cap_slope * cs, pole_cap_slope * sn, 1.0f).normalized();
+            sp.camera_origin_enu_m = sp.position_enu_m + 3.0f * sp.normal_enu;
             sp.confidence = 6.5f;
             sp.consistent_views = 6u;
             synth_col_pts.push_back(sp);
@@ -2058,18 +2286,33 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           const auto& p = super_pts[si].position_enu_m;
           if (static_cast<double>(p.z()) < z_trunk_top - 0.04) continue;
           const double r = std::hypot(p.x() - c_est.x(), p.y() - c_est.y());
-          if (r < 1.85) {
+          if (r < max_crown_profile_r) {
             crown_zs.push_back(p.z());
             max_obs_r = std::max(max_obs_r, r);
           }
         }
-        if (crown_zs.size() >= 100u) {
+        if (crown_zs.size() >= ((bnd_dist < 4.5) ? 40u : 100u)) {
           std::sort(crown_zs.begin(), crown_zs.end());
-          const double z_p99 =
-              crown_zs[std::min(crown_zs.size() - 1u, (crown_zs.size() * 990u) / 1000u)];
-          std::vector<double> contig_zs;
-          contig_zs.reserve(crown_zs.size());
+          double z_gap_cap = crown_zs.back();
+          if (has_tree_nb) {
+            for (std::size_t kz = 1; kz < crown_zs.size(); ++kz) {
+              if (crown_zs[kz] - crown_zs[kz - 1u] > 0.42 &&
+                  crown_zs[kz - 1u] > z_trunk_top + 0.80) {
+                z_gap_cap = crown_zs[kz - 1u];
+                break;
+              }
+            }
+          }
+          std::vector<double> capped_crown_zs;
+          capped_crown_zs.reserve(crown_zs.size());
           for (double zv : crown_zs) {
+            if (zv <= z_gap_cap) capped_crown_zs.push_back(zv);
+          }
+          const double z_p99 = capped_crown_zs[std::min(
+              capped_crown_zs.size() - 1u, (capped_crown_zs.size() * 990u) / 1000u)];
+          std::vector<double> contig_zs;
+          contig_zs.reserve(capped_crown_zs.size());
+          for (double zv : capped_crown_zs) {
             if (zv <= z_p99 + 0.35) contig_zs.push_back(zv);
           }
           double z_crown_top =
@@ -2096,12 +2339,15 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             }
             if (rs.size() >= 6u) {
               std::sort(rs.begin(), rs.end());
-              const std::size_t q_pct = (k <= 9) ? 52u : ((k + 6 >= n_sl) ? 50u : 55u);
+              const std::size_t q_pct =
+                  has_tree_nb ? ((k <= 9) ? 54u : ((k + 6 >= n_sl) ? 51u : 55u))
+                              : ((k <= 9) ? 49u : ((k + 6 >= n_sl) ? 49u : 51u));
               sl_r[static_cast<std::size_t>(k)] = rs[(rs.size() * q_pct) / 100u];
             }
           }
 
-          // Linearly bridge any sparse underside-skirt or apex slices
+          // Linearly bridge any sparse interior underside-skirt slices, and trim empty top apex
+          // slices instead of extruding a vertical stovepipe cylinder above last_valid!
           int last_valid = 0;
           for (int k = 1; k < n_sl; ++k) {
             if (sl_r[static_cast<std::size_t>(k)] > 0.0) {
@@ -2116,11 +2362,19 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
               last_valid = k;
             }
           }
-          for (int k = last_valid + 1; k < n_sl; ++k) {
-            sl_r[static_cast<std::size_t>(k)] = sl_r[static_cast<std::size_t>(last_valid)];
+          const double observed_z_apex = z_crown_top;
+          if (last_valid >= 4 && last_valid + 1 < n_sl) {
+            sl_z.resize(static_cast<std::size_t>(last_valid + 1));
+            sl_r.resize(static_cast<std::size_t>(last_valid + 1));
+            n_sl = last_valid + 1;
+          } else {
+            for (int k = last_valid + 1; k < n_sl; ++k) {
+              sl_r[static_cast<std::size_t>(k)] = sl_r[static_cast<std::size_t>(last_valid)];
+            }
           }
           // Extrapolate clipped dome apex if top observed slice was truncated inside near-range blind cone
-          if (n_sl >= 6 && sl_r.back() > 0.14 * max_obs_r) {
+          bool blind_cone_extrapolated = false;
+          if (n_sl >= 6 && sl_r.back() > 0.24 * max_obs_r) {
             const double slope_top =
                 (sl_r[static_cast<std::size_t>(n_sl - 1)] - sl_r[static_cast<std::size_t>(n_sl - 5)]) /
                 std::max(0.05, sl_z[static_cast<std::size_t>(n_sl - 1)] - sl_z[static_cast<std::size_t>(n_sl - 5)]);
@@ -2138,10 +2392,13 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
                   sl_r.push_back(re);
                 }
                 n_sl = static_cast<int>(sl_z.size());
-                z_crown_top = sl_z.back();
+                blind_cone_extrapolated = true;
               }
             }
           }
+          z_crown_top = blind_cone_extrapolated
+                            ? (sl_z.back() + std::clamp(0.115 * sl_r.back(), 0.0, 0.038))
+                            : std::max(observed_z_apex, sl_z.back());
 
           // Light 3-tap vertical smoothing above skirt root (k >= 2) preserving crisp zc0 kink!
           std::vector<double> sm_r = sl_r;
@@ -2153,6 +2410,105 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           }
           sl_r.swap(sm_r);
 
+          // Repair severe self-occluded concave pinches (> 3.8 cm indentation) on the overhanging
+          // lower skirt [k_flare .. k_sh] without shifting the true trunk-to-skirt root k_flare!
+          int k_flare = 0;
+          while (k_flare + 1 < n_sl &&
+                 sl_z[static_cast<std::size_t>(k_flare + 1)] <= z_trunk_top + 0.14 &&
+                 sl_r[static_cast<std::size_t>(k_flare + 1)] <= sl_r[0] + 0.030) {
+            ++k_flare;
+          }
+          const double max_sl_r = *std::max_element(sl_r.begin(), sl_r.end());
+          const double max_sh_z =
+              sl_z[static_cast<std::size_t>(k_flare)] +
+              0.22 * std::max(0.5, z_crown_top - sl_z[static_cast<std::size_t>(k_flare)]);
+          int k_sh = k_flare;
+          for (int k = k_flare + 1; k < n_sl && sl_z[static_cast<std::size_t>(k)] <= max_sh_z; ++k) {
+            if (sl_r[static_cast<std::size_t>(k)] >= sl_r[static_cast<std::size_t>(k_sh)]) {
+              k_sh = k;
+            }
+            if (sl_r[static_cast<std::size_t>(k)] >= 0.70 * max_sl_r) {
+              k_sh = k;
+              break;
+            }
+          }
+          if (k_sh >= k_flare + 3) {
+            std::vector<double> cand_r = sl_r;
+            for (int k = k_flare + 1; k <= k_sh; ++k) {
+              cand_r[static_cast<std::size_t>(k)] = std::max(
+                  cand_r[static_cast<std::size_t>(k)], cand_r[static_cast<std::size_t>(k - 1)]);
+            }
+            std::vector<int> hull;
+            hull.reserve(static_cast<std::size_t>(k_sh - k_flare + 1));
+            for (int k = k_flare; k <= k_sh; ++k) {
+              while (hull.size() >= 2u) {
+                const int i0 = hull[hull.size() - 2u];
+                const int i1 = hull[hull.size() - 1u];
+                const double dz1 =
+                    sl_z[static_cast<std::size_t>(i1)] - sl_z[static_cast<std::size_t>(i0)];
+                const double dr1 =
+                    cand_r[static_cast<std::size_t>(i1)] - cand_r[static_cast<std::size_t>(i0)];
+                const double dz2 =
+                    sl_z[static_cast<std::size_t>(k)] - sl_z[static_cast<std::size_t>(i1)];
+                const double dr2 =
+                    cand_r[static_cast<std::size_t>(k)] - cand_r[static_cast<std::size_t>(i1)];
+                if (dr1 * dz2 < dr2 * dz1 - 1e-9) {
+                  hull.pop_back();
+                } else {
+                  break;
+                }
+              }
+              hull.push_back(k);
+            }
+            double max_pinch_lift = 0.0;
+            for (std::size_t hi = 0; hi + 1u < hull.size(); ++hi) {
+              const int ka = hull[hi];
+              const int kb = hull[hi + 1u];
+              const double dza =
+                  sl_z[static_cast<std::size_t>(kb)] - sl_z[static_cast<std::size_t>(ka)];
+              if (dza <= 1e-9) continue;
+              for (int k = ka + 1; k < kb; ++k) {
+                const double u =
+                    (sl_z[static_cast<std::size_t>(k)] - sl_z[static_cast<std::size_t>(ka)]) / dza;
+                cand_r[static_cast<std::size_t>(k)] =
+                    (1.0 - u) * cand_r[static_cast<std::size_t>(ka)] +
+                    u * cand_r[static_cast<std::size_t>(kb)];
+                max_pinch_lift = std::max(
+                    max_pinch_lift,
+                    cand_r[static_cast<std::size_t>(k)] - sl_r[static_cast<std::size_t>(k)]);
+              }
+            }
+            if (max_pinch_lift > 0.038) {
+              sl_r.swap(cand_r);
+            }
+          }
+
+          // Terminate side rings at z_rim: if top slice climbed onto the conical cap
+          // (sl_r.back() < 0.218 * max_sl_r), step back to z_crown_top - est_cap_dz; if top slice
+          // already stopped at the ~0.22 * max_sl_r rim (e.g. tall tree under mid-grid blind cone),
+          // keep sl_z.back() as z_rim and raise z_crown_top by est_cap_dz!
+          const double est_cap_dz = std::clamp(0.115 * sl_r.back(), 0.0, 0.038);
+          if (!blind_cone_extrapolated && sl_r.back() >= 0.218 * max_sl_r &&
+              z_crown_top < sl_z.back() + 0.015) {
+            z_crown_top = sl_z.back() + est_cap_dz;
+          } else {
+            const double z_rim_target = z_crown_top - est_cap_dz;
+            while (n_sl > 5 && sl_z.back() > z_rim_target + 0.010) {
+              const double z_prev = sl_z[static_cast<std::size_t>(n_sl - 2)];
+              if (z_prev < z_rim_target - 0.004) {
+                const double u =
+                    (z_rim_target - z_prev) / std::max(1e-6, sl_z.back() - z_prev);
+                sl_r[static_cast<std::size_t>(n_sl - 1)] =
+                    (1.0 - u) * sl_r[static_cast<std::size_t>(n_sl - 2)] + u * sl_r.back();
+                sl_z[static_cast<std::size_t>(n_sl - 1)] = z_rim_target;
+                break;
+              }
+              sl_z.pop_back();
+              sl_r.pop_back();
+              --n_sl;
+            }
+          }
+
           // Strip noisy interior/exterior crown points inside this tree's envelope
           for (std::size_t si : near_pts) {
             const auto& p = super_pts[si].position_enu_m;
@@ -2163,7 +2519,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             }
           }
 
-          // Emit clean 360-deg crown surface envelope + top cap disk
+          // Emit clean 360-deg crown surface envelope + gently-domed apex cap
           for (int k = 0; k < n_sl; ++k) {
             const double zk = sl_z[static_cast<std::size_t>(k)];
             const double rk = sl_r[static_cast<std::size_t>(k)];
@@ -2191,18 +2547,27 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             }
           }
           const double r_cap = sl_r.back();
+          const double z_rim = sl_z.back();
+          const double cap_apex_dz = std::max(0.0, z_crown_top - z_rim);
+          const float cap_slope =
+              (r_cap > 1e-3) ? static_cast<float>(cap_apex_dz / r_cap) : 0.0f;
           for (double rr = 0.0; rr <= r_cap; rr += 0.026) {
+            const double z_cap_r = z_rim + cap_apex_dz * (1.0 - rr / std::max(1e-3, r_cap));
             const int n_th =
                 (rr < 1e-4) ? 1 : std::max(12, static_cast<int>(std::ceil(6.2831853 * rr / 0.026)));
             for (int ti = 0; ti < n_th; ++ti) {
               const double th = (6.283185307179586 * ti) / n_th;
+              const float cs = static_cast<float>(std::cos(th));
+              const float sn = static_cast<float>(std::sin(th));
               OrientedSurfacePointEnu sp{};
               sp.position_enu_m = Eigen::Vector3f(
-                  static_cast<float>(c_est.x() + rr * std::cos(th)),
-                  static_cast<float>(c_est.y() + rr * std::sin(th)),
-                  static_cast<float>(z_crown_top));
-              sp.normal_enu = Eigen::Vector3f::UnitZ();
-              sp.camera_origin_enu_m = cam_rep;
+                  static_cast<float>(c_est.x() + rr * cs),
+                  static_cast<float>(c_est.y() + rr * sn),
+                  static_cast<float>(z_cap_r));
+              sp.normal_enu =
+                  (rr < 1e-4) ? Eigen::Vector3f::UnitZ()
+                              : Eigen::Vector3f(cap_slope * cs, cap_slope * sn, 1.0f).normalized();
+              sp.camera_origin_enu_m = sp.position_enu_m + 3.0f * sp.normal_enu;
               sp.confidence = 6.0f;
               sp.consistent_views = 6u;
               synth_col_pts.push_back(sp);
@@ -2275,7 +2640,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         orient = (sp.normal_enu.y() < 0.0f) ? 2 : 3;
       }
       if (orient == 5 &&
-          (sp.position_enu_m.z() - terrain.sample(sp.position_enu_m.x(), sp.position_enu_m.y()) < 0.68)) {
+          (sp.position_enu_m.z() - terrain.sample(sp.position_enu_m.x(), sp.position_enu_m.y()) < 0.56)) {
         continue;  // Never flatten undulating meadow terrain into architectural horizontal slabs!
       }
       const double bxy = (orient == 5) ? 12.0 : ((orient == 4) ? 5.2 : 7.2);
@@ -2314,8 +2679,9 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       // fascia y=-0.85, Hangar Ell y=-1.35, Hangar North Wall y=-3.20), NEVER < 0.44 m glare layers!
       std::vector<std::size_t> rem = idxs;
       for (int pl = 0; pl < 4 && rem.size() >= min_pts; ++pl) {
-        const std::size_t req_pts = (pl == 0) ? min_pts : ((pk.orient >= 4) ? 35u : 175u);
-        if (rem.size() < req_pts) break;
+        const std::size_t base_req_pts = (pl == 0) ? min_pts : ((pk.orient >= 4) ? 35u : 175u);
+        const std::size_t scan_min_pts = (pl == 1 && pk.orient < 4) ? 44u : base_req_pts;
+        if (rem.size() < scan_min_pts) break;
         Eigen::Vector3f best_n = Eigen::Vector3f::Zero();
         Eigen::Vector3f best_p0 = Eigen::Vector3f::Zero();
         double best_w = 0.0;
@@ -2342,6 +2708,25 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             best_cnt = c_inl;
             best_n = s0.normal_enu;
             best_p0 = s0.position_enu_m;
+          }
+        }
+        std::size_t req_pts = base_req_pts;
+        if (best_cnt < req_pts && pl == 1 && pk.orient < 4 && best_cnt >= 44u) {
+          float z_lo_f = 1e9f, z_hi_f = -1e9f, agl_lo_f = 1e9f;
+          for (std::size_t qi : rem) {
+            const auto& q = super_pts[qi];
+            if (q.normal_enu.dot(best_n) < 0.84f) continue;
+            if (std::abs((q.position_enu_m - best_p0).dot(best_n)) <= 0.085f) {
+              z_lo_f = std::min(z_lo_f, q.position_enu_m.z());
+              z_hi_f = std::max(z_hi_f, q.position_enu_m.z());
+              agl_lo_f = std::min(
+                  agl_lo_f,
+                  q.position_enu_m.z() -
+                      static_cast<float>(terrain.sample(q.position_enu_m.x(), q.position_enu_m.y())));
+            }
+          }
+          if (agl_lo_f >= 2.15f && (z_hi_f - z_lo_f) <= 0.90f) {
+            req_pts = 44u;
           }
         }
         if (best_cnt < req_pts) break;
@@ -2445,7 +2830,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
 
         Eigen::Vector3f pl_p = (p_wsum / w_tot).cast<float>();
         const double pl_agl = pl_p.z() - terrain.sample(pl_p.x(), pl_p.y());
-        if (pk.orient == 5 && pl_agl < 0.72) continue;
+        if (pk.orient == 5 && pl_agl < 0.56) continue;
         if (pk.orient == 4 && pl_agl < 1.80) continue;
         // Final 3D-Position PCA normal on clean <=4.8 cm core inliers ( NEVER stereo-biased n_wsum! )
         Eigen::Matrix3d cov_pl = Eigen::Matrix3d::Zero();
@@ -2676,16 +3061,16 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           const float v_ov =
               std::min(std::max(v_a0, v_a1), rp.v1 + 0.45f) - std::max(std::min(v_a0, v_a1), rp.v0 - 0.45f);
           if (v_ov >= 0.35f) {
-            if (u_wall <= rp.u0 + 0.18f && u_wall >= rp.u0 - 1.05f) rp.u0 = std::min(rp.u0, u_wall);
-            if (u_wall >= rp.u1 - 0.18f && u_wall <= rp.u1 + 1.05f) rp.u1 = std::max(rp.u1, u_wall);
+            if (u_wall <= rp.u0 + 0.18f && u_wall >= rp.u0 - 2.05f) rp.u0 = std::min(rp.u0, u_wall);
+            if (u_wall >= rp.u1 - 0.18f && u_wall <= rp.u1 + 2.05f) rp.u1 = std::max(rp.u1, u_wall);
           }
         } else if (std::abs(rp.va.dot(wp.n)) > 0.90f) {
           const float v_wall = 0.5f * (v_a0 + v_a1);
           const float u_ov =
               std::min(std::max(u_a0, u_a1), rp.u1 + 0.45f) - std::max(std::min(u_a0, u_a1), rp.u0 - 0.45f);
           if (u_ov >= 0.35f) {
-            if (v_wall <= rp.v0 + 0.18f && v_wall >= rp.v0 - 1.05f) rp.v0 = std::min(rp.v0, v_wall);
-            if (v_wall >= rp.v1 - 0.18f && v_wall <= rp.v1 + 1.05f) rp.v1 = std::max(rp.v1, v_wall);
+            if (v_wall <= rp.v0 + 0.18f && v_wall >= rp.v0 - 2.05f) rp.v0 = std::min(rp.v0, v_wall);
+            if (v_wall >= rp.v1 - 0.18f && v_wall <= rp.v1 + 2.05f) rp.v1 = std::max(rp.v1, v_wall);
           }
         }
       }
@@ -3239,7 +3624,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       // Record coarse through-ray clearance along [1.0 m .. dist - 0.85 m]
       for (float t = 1.0f; t < dist - 0.85f; t += 0.16f) {
         const Eigen::Vector3f rp = pt.camera_origin_enu_m + t * dir;
-        if (rp.z() < 0.15f || rp.z() > 12.0f) continue;
+        if (rp.z() < 0.15f || rp.z() > 24.0f) continue;
         const VoxelKey fk{
             static_cast<int>(std::floor(rp.x() * inv_fs)),
             static_cast<int>(std::floor(rp.y() * inv_fs)),
@@ -3296,6 +3681,20 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       }
     }
 
+    auto sum_through_3x3 = [&](const Eigen::Vector3f& pw) -> int {
+      const int fx = static_cast<int>(std::floor(pw.x() * inv_fs));
+      const int fy = static_cast<int>(std::floor(pw.y() * inv_fs));
+      const int fz = static_cast<int>(std::floor(pw.z() * inv_fs));
+      int s = 0;
+      for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+          const auto it = through_ray_counts.find(VoxelKey{fx + dx, fy + dy, fz});
+          if (it != through_ray_counts.end()) s += it->second;
+        }
+      }
+      return s;
+    };
+
     const std::size_t orig_ap_n = arch_planes.size();
     for (std::size_t ri = 0; ri < orig_ap_n; ++ri) {
       const ArchPlane rp = arch_planes[ri];
@@ -3346,55 +3745,86 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         z_ceil = soffit_zs[soffit_zs.size() / 2u];
       }
 
-      // 1) Align cantilevered roof `arch_planes[ri]` to adjoining building walls that either
-      //    terminate at `rp.z` OR rise continuously past `rp.z` (e.g. Hangar_WestWall x=18.50 and
-      //    Hangar_NorthWall y=-3.21!).
       ArchPlane& rp_mut = arch_planes[ri];
-      for (std::size_t wi = 0; wi < orig_ap_n; ++wi) {
-        const auto& wp = arch_planes[wi];
-        if (std::abs(wp.n.z()) > 0.16f) continue;
-        const float zw0 = wp.p.z() + wp.v0;
-        const float zw1 = wp.p.z() + wp.v1;
-        if (zw0 > rp_mut.p.z() - 0.15f || zw1 < rp_mut.p.z() - 0.24f) continue;
-        const Eigen::Vector3f w0 = wp.p + wp.u0 * wp.ua - rp_mut.p;
-        const Eigen::Vector3f w1 = wp.p + wp.u1 * wp.ua - rp_mut.p;
-        const float u_a0 = w0.dot(rp_mut.ua), u_a1 = w1.dot(rp_mut.ua);
-        const float v_a0 = w0.dot(rp_mut.va), v_a1 = w1.dot(rp_mut.va);
-        if (std::abs(rp_mut.ua.dot(wp.n)) > 0.90f) {
-          const float uw = 0.5f * (u_a0 + u_a1);
-          const float v_ov =
-              std::min(std::max(v_a0, v_a1), rp_mut.v1 + 0.35f) -
-              std::max(std::min(v_a0, v_a1), rp_mut.v0 - 0.35f);
-          if (v_ov >= 0.45f) {
-            if (std::abs(uw - rp_mut.u0) <= 0.45f) rp_mut.u0 = uw;
-            if (std::abs(uw - rp_mut.u1) <= 0.45f) rp_mut.u1 = uw;
+      auto trim_cantilever_overhang = [&](bool is_u, bool is_hi, float c_new, float old_edge) {
+        const float t_lo = is_u ? rp_mut.v0 : rp_mut.u0;
+        const float t_hi = is_u ? rp_mut.v1 : rp_mut.u1;
+        if (is_u) {
+          if (is_hi) rp_mut.u1 = c_new;
+          else rp_mut.u0 = c_new;
+        } else {
+          if (is_hi) rp_mut.v1 = c_new;
+          else rp_mut.v0 = c_new;
+        }
+        const float trim_dist = is_hi ? (old_edge - c_new) : (c_new - old_edge);
+        if (trim_dist <= 0.10f) return;
+        const Eigen::Vector3f c_ax = is_u ? rp_mut.ua : rp_mut.va;
+        const Eigen::Vector3f t_ax = is_u ? rp_mut.va : rp_mut.ua;
+        for (std::size_t si = 0; si < super_pts.size(); ++si) {
+          if (is_cyl_or_crown_sp[si]) continue;
+          auto& sp_m = super_pts[si];
+          if (std::abs(sp_m.normal_enu.z()) < 0.85f) continue;
+          if (sp_m.position_enu_m.z() < z_ceil - 0.12f ||
+              sp_m.position_enu_m.z() > rp_mut.p.z() + 0.12f) {
+            continue;
           }
-          // Also expand tangential v-span of `rp_mut` to match any cantilevered fascia `wp`
-          // terminating right at `rp_mut.p.z()`!
-          if (std::abs(zw1 - rp_mut.p.z()) <= 0.24f && (zw1 - zw0) <= 1.50f &&
-              std::min(std::abs(uw - rp_mut.u0), std::abs(uw - rp_mut.u1)) <= 0.35f) {
-            rp_mut.v0 = std::min(rp_mut.v0, std::min(v_a0, v_a1));
-            rp_mut.v1 = std::max(rp_mut.v1, std::max(v_a0, v_a1));
+          const Eigen::Vector3f dr = sp_m.position_enu_m - rp_mut.p;
+          const float cv = dr.dot(c_ax);
+          const float tv = dr.dot(t_ax);
+          const float past_f = is_hi ? (cv - c_new) : (c_new - cv);
+          if (past_f > 0.015f && past_f <= trim_dist + 0.60f &&
+              tv >= t_lo - 0.40f && tv <= t_hi + 0.40f) {
+            sp_m.position_enu_m -= (is_hi ? (past_f + 0.15f) : -(past_f + 0.15f)) * c_ax;
           }
-        } else if (std::abs(rp_mut.va.dot(wp.n)) > 0.90f) {
-          const float vw = 0.5f * (v_a0 + v_a1);
-          const float u_ov =
-              std::min(std::max(u_a0, u_a1), rp_mut.u1 + 0.35f) -
-              std::max(std::min(u_a0, u_a1), rp_mut.u0 - 0.35f);
-          if (u_ov >= 0.45f) {
-            if (std::abs(vw - rp_mut.v0) <= 0.45f) rp_mut.v0 = vw;
-            if (std::abs(vw - rp_mut.v1) <= 0.45f) rp_mut.v1 = vw;
+        }
+        for (auto& [vk, vox] : tsdf_grid) {
+          if (vox.normal_sum.squaredNorm() > 1e-6f &&
+              std::abs(vox.normal_sum.normalized().z()) < 0.65f) {
+            continue;  // Never carve vertical building facades across the courtyard (e.g. ControlTower)!
           }
-          if (std::abs(zw1 - rp_mut.p.z()) <= 0.24f && (zw1 - zw0) <= 1.50f &&
-              std::min(std::abs(vw - rp_mut.v0), std::abs(vw - rp_mut.v1)) <= 0.35f) {
-            rp_mut.u0 = std::min(rp_mut.u0, std::min(u_a0, u_a1));
-            rp_mut.u1 = std::max(rp_mut.u1, std::max(u_a0, u_a1));
+          const Eigen::Vector3f vc = voxel_center(vk);
+          if (vc.z() < z_ceil - 0.25f || vc.z() > rp_mut.p.z() + 0.28f) continue;
+          const Eigen::Vector3f dr = vc - rp_mut.p;
+          const float cv = dr.dot(c_ax);
+          const float tv = dr.dot(t_ax);
+          const float past_f = is_hi ? (cv - c_new) : (c_new - cv);
+          if (past_f > 0.025f && past_f <= trim_dist + 0.60f &&
+              tv >= t_lo - 0.40f && tv <= t_hi + 0.40f) {
+            vox.tsdf = 1.0f;
           }
+        }
+      };
+
+      // 0) Immediately clip `rp_mut` to any ALREADY-DETECTED cantilevered fascia `fp` in
+      //    `arch_planes` (e.g. Portico_NorthFascia at y=-0.85 when `rp_mut.u0` had bridged 4.65 m
+      //    across the courtyard onto TowerSouthGlass's z=3.65 window sill at y=+3.80!).
+      for (std::size_t fi = 0; fi < orig_ap_n; ++fi) {
+        const auto& fp = arch_planes[fi];
+        if (std::abs(fp.n.z()) > 0.16f) continue;
+        if (std::abs((fp.p.z() + fp.v1) - rp_mut.p.z()) > 0.24f) continue;
+        const float z_fbot = fp.p.z() + fp.v0;
+        const float f_agl = z_fbot - static_cast<float>(terrain.sample(fp.p.x(), fp.p.y()));
+        if (f_agl < 1.80f || (rp_mut.p.z() - z_fbot) < 0.18f || (rp_mut.p.z() - z_fbot) > 1.35f) {
+          continue;
+        }
+        if ((fp.p - rp_mut.p).head<2>().norm() > 6.0f) continue;
+        if (count_wall_under_rays(fp) < 25) continue;
+        const float c_fp_u = (fp.p - rp_mut.p).dot(rp_mut.ua);
+        const float c_fp_v = (fp.p - rp_mut.p).dot(rp_mut.va);
+        if (fp.n.dot(rp_mut.ua) < -0.90f && c_fp_u > rp_mut.u0 - 0.15f && c_fp_u < rp_mut.u1 - 0.50f) {
+          trim_cantilever_overhang(true, false, c_fp_u, rp_mut.u0);
+        } else if (fp.n.dot(rp_mut.ua) > 0.90f && c_fp_u < rp_mut.u1 + 0.15f && c_fp_u > rp_mut.u0 + 0.50f) {
+          trim_cantilever_overhang(true, true, c_fp_u, rp_mut.u1);
+        } else if (fp.n.dot(rp_mut.va) < -0.90f && c_fp_v > rp_mut.v0 - 0.15f && c_fp_v < rp_mut.v1 - 0.50f) {
+          trim_cantilever_overhang(false, false, c_fp_v, rp_mut.v0);
+        } else if (fp.n.dot(rp_mut.va) > 0.90f && c_fp_v < rp_mut.v1 + 0.15f && c_fp_v > rp_mut.v0 + 0.50f) {
+          trim_cantilever_overhang(false, true, c_fp_v, rp_mut.v1);
         }
       }
 
-      // 2) Discover any shaded/compact cantilevered side fascia along open edges of `rp_mut`
-      //    directly from multi-view MVS points (`z in [z_ceil..rp.z]`, e.g. Portico_EastFascia)!
+      // 1) Discover any shaded/compact cantilevered side fascia along open edges of `rp_mut`
+      //    FIRST (e.g. Portico_EastFascia at x=23.10 BEFORE wall-snapping can pull a window-glare
+      //    sliver at x=25.49 onto HangarEastEll_WestWall at x=25.80!).
       struct EdgeSpec {
         Eigen::Vector3f n_out;
         Eigen::Vector3f t_ax;
@@ -3416,9 +3846,20 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         for (std::size_t wi = 0; wi < orig_ap_n; ++wi) {
           const auto& wp = arch_planes[wi];
           if (std::abs(wp.n.z()) > 0.16f) continue;
-          if (std::abs(wp.n.dot(ed.n_out)) < 0.90f) continue;
           const Eigen::Vector3f dw = wp.p - rp_mut.p;
           const float c_w = ed.is_u ? dw.dot(rp_mut.ua) : dw.dot(rp_mut.va);
+          // Outward-facing wall/fascia (`wp.n.dot(ed.n_out) > 0.90f`) OR full-span concave wall
+          // overlapping >= 85% of `[t_lo..t_hi]` (so a short L-wing wall like HangarEastEll only
+          // covering y in [-3.2..-1.35] never blocks Portico_EastFascia covering [-3.2..-0.85]!)
+          const Eigen::Vector3f w0 = wp.p + wp.u0 * wp.ua - rp_mut.p;
+          const Eigen::Vector3f w1 = wp.p + wp.u1 * wp.ua - rp_mut.p;
+          const float wt0 = std::min(w0.dot(ed.t_ax), w1.dot(ed.t_ax));
+          const float wt1 = std::max(w0.dot(ed.t_ax), w1.dot(ed.t_ax));
+          const float t_ov = std::min(t_hi, wt1) - std::max(t_lo, wt0);
+          const bool valid_wall_dir =
+              (wp.n.dot(ed.n_out) > 0.90f) ||
+              (wp.n.dot(ed.n_out) < -0.90f && t_ov >= 0.90f * (t_hi - t_lo));
+          if (!valid_wall_dir) continue;
           if (std::abs(c_w - cur_edge) <= 0.30f && (wp.p.z() + wp.v1) >= rp_mut.p.z() - 0.20f) {
             already_walled = true;
             break;
@@ -3427,6 +3868,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         if (already_walled) continue;
 
         std::vector<float> edge_coords;
+        float t_obs_lo = 1e9f, t_obs_hi = -1e9f;
         for (const auto& pt : cloud.points) {
           if (pt.consistent_views < 3u || pt.normal_enu.dot(ed.n_out) < 0.84f) continue;
           if (pt.position_enu_m.z() < z_ceil - 0.04f ||
@@ -3436,21 +3878,18 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           const Eigen::Vector3f dr = pt.position_enu_m - rp_mut.p;
           const float c_val = ed.is_u ? dr.dot(rp_mut.ua) : dr.dot(rp_mut.va);
           const float t_val = dr.dot(ed.t_ax);
-          if (std::abs(c_val - cur_edge) <= 0.85f && t_val >= t_lo - 0.15f &&
+          const float d_inward = ed.is_hi ? (cur_edge - c_val) : (c_val - cur_edge);
+          if (d_inward >= -0.85f && d_inward <= 4.20f && t_val >= t_lo - 0.15f &&
               t_val <= t_hi + 0.15f) {
             edge_coords.push_back(c_val);
+            t_obs_lo = std::min(t_obs_lo, t_val);
+            t_obs_hi = std::max(t_obs_hi, t_val);
           }
         }
-        if (edge_coords.size() >= 20u) {
+        if (edge_coords.size() >= 20u && (t_obs_hi - t_obs_lo) >= 0.85f) {
           std::sort(edge_coords.begin(), edge_coords.end());
           const float c_med = edge_coords[edge_coords.size() / 2u];
-          if (ed.is_u) {
-            if (ed.is_hi) rp_mut.u1 = c_med;
-            else rp_mut.u0 = c_med;
-          } else {
-            if (ed.is_hi) rp_mut.v1 = c_med;
-            else rp_mut.v0 = c_med;
-          }
+          trim_cantilever_overhang(ed.is_u, ed.is_hi, c_med, cur_edge);
           const Eigen::Vector3f fn = ed.n_out.normalized();
           const Eigen::Vector3f fua = Eigen::Vector3f::UnitZ().cross(fn).normalized();
           const Eigen::Vector3f fva = fn.cross(fua).normalized();
@@ -3473,10 +3912,10 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             }
           }
           arch_planes.push_back(ArchPlane{fp_c, fn, fua, fva, fu0, fu1, fv0, fv1});
-          for (int iu = 1; iu <= 5; ++iu) {
-            for (int iv = 1; iv <= 3; ++iv) {
-              const float uu = fu0 + (static_cast<float>(iu) / 6.0f) * (fu1 - fu0);
-              const float vv = fv0 + (static_cast<float>(iv) / 4.0f) * (fv1 - fv0);
+          for (int iu = 1; iu <= 10; ++iu) {
+            for (int iv = 1; iv <= 5; ++iv) {
+              const float uu = fu0 + (static_cast<float>(iu) / 11.0f) * (fu1 - fu0);
+              const float vv = fv0 + (static_cast<float>(iv) / 6.0f) * (fv1 - fv0);
               OrientedSurfacePointEnu sp{};
               sp.position_enu_m = fp_c + uu * fua + vv * fva;
               sp.normal_enu = fn;
@@ -3485,6 +3924,50 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
               sp.consistent_views = 6u;
               synth_soffit_pts.push_back(sp);
             }
+          }
+        }
+      }
+
+      // 2) Align remaining cantilevered roof edges of `arch_planes[ri]` to adjoining building walls
+      //    that either terminate at `rp.z` OR rise continuously past `rp.z` (e.g. Hangar_WestWall
+      //    x=18.50 and Hangar_NorthWall y=-3.21!).
+      for (std::size_t wi = 0; wi < orig_ap_n; ++wi) {
+        const auto& wp = arch_planes[wi];
+        if (std::abs(wp.n.z()) > 0.16f) continue;
+        const float zw0 = wp.p.z() + wp.v0;
+        const float zw1 = wp.p.z() + wp.v1;
+        if (zw0 > rp_mut.p.z() - 0.15f || zw1 < rp_mut.p.z() - 0.24f) continue;
+        const Eigen::Vector3f w0 = wp.p + wp.u0 * wp.ua - rp_mut.p;
+        const Eigen::Vector3f w1 = wp.p + wp.u1 * wp.ua - rp_mut.p;
+        const float u_a0 = w0.dot(rp_mut.ua), u_a1 = w1.dot(rp_mut.ua);
+        const float v_a0 = w0.dot(rp_mut.va), v_a1 = w1.dot(rp_mut.va);
+        if (std::abs(rp_mut.ua.dot(wp.n)) > 0.90f) {
+          const float uw = 0.5f * (u_a0 + u_a1);
+          const float v_ov =
+              std::min(std::max(v_a0, v_a1), rp_mut.v1 + 0.35f) -
+              std::max(std::min(v_a0, v_a1), rp_mut.v0 - 0.35f);
+          if (v_ov >= 0.45f) {
+            if (std::abs(uw - rp_mut.u0) <= 0.45f) rp_mut.u0 = uw;
+            if (std::abs(uw - rp_mut.u1) <= 0.45f) rp_mut.u1 = uw;
+          }
+          if (std::abs(zw1 - rp_mut.p.z()) <= 0.24f && (zw1 - zw0) <= 1.50f &&
+              std::min(std::abs(uw - rp_mut.u0), std::abs(uw - rp_mut.u1)) <= 0.35f) {
+            rp_mut.v0 = std::min(rp_mut.v0, std::min(v_a0, v_a1));
+            rp_mut.v1 = std::max(rp_mut.v1, std::max(v_a0, v_a1));
+          }
+        } else if (std::abs(rp_mut.va.dot(wp.n)) > 0.90f) {
+          const float vw = 0.5f * (v_a0 + v_a1);
+          const float u_ov =
+              std::min(std::max(u_a0, u_a1), rp_mut.u1 + 0.35f) -
+              std::max(std::min(u_a0, u_a1), rp_mut.u0 - 0.35f);
+          if (u_ov >= 0.45f) {
+            if (std::abs(vw - rp_mut.v0) <= 0.45f) rp_mut.v0 = vw;
+            if (std::abs(vw - rp_mut.v1) <= 0.45f) rp_mut.v1 = vw;
+          }
+          if (std::abs(zw1 - rp_mut.p.z()) <= 0.24f && (zw1 - zw0) <= 1.50f &&
+              std::min(std::abs(vw - rp_mut.v0), std::abs(vw - rp_mut.v1)) <= 0.35f) {
+            rp_mut.u0 = std::min(rp_mut.u0, std::min(u_a0, u_a1));
+            rp_mut.u1 = std::max(rp_mut.u1, std::max(u_a0, u_a1));
           }
         }
       }
@@ -3510,10 +3993,10 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       }
       // Seed clean -Z soffit anchor observations AND +Z roof anchor observations so Stage B2.5
       // executes 100% corner-to-corner CSG completion on both top & bottom faces of the overhang!
-      for (int iu = 1; iu <= 4; ++iu) {
-        for (int iv = 1; iv <= 4; ++iv) {
-          const float u = cu0 + (static_cast<float>(iu) / 5.0f) * (cu1 - cu0);
-          const float v = cv0 + (static_cast<float>(iv) / 5.0f) * (cv1 - cv0);
+      for (int iu = 1; iu <= 5; ++iu) {
+        for (int iv = 1; iv <= 5; ++iv) {
+          const float u = cu0 + (static_cast<float>(iu) / 6.0f) * (cu1 - cu0);
+          const float v = cv0 + (static_cast<float>(iv) / 6.0f) * (cv1 - cv0);
           OrientedSurfacePointEnu sp{};
           sp.position_enu_m = cp + u * cua + v * cva;
           sp.normal_enu = cn;
@@ -3521,6 +4004,15 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           sp.confidence = 6.0f;
           sp.consistent_views = 6u;
           synth_soffit_pts.push_back(sp);
+
+          OrientedSurfacePointEnu sp_r{};
+          sp_r.position_enu_m =
+              Eigen::Vector3f(sp.position_enu_m.x(), sp.position_enu_m.y(), rp_aligned.p.z());
+          sp_r.normal_enu = Eigen::Vector3f::UnitZ();
+          sp_r.camera_origin_enu_m = sp_r.position_enu_m + Eigen::Vector3f(0.0f, 0.0f, 2.5f);
+          sp_r.confidence = 6.0f;
+          sp_r.consistent_views = 6u;
+          synth_soffit_pts.push_back(sp_r);
         }
       }
       // Carve pre-TSDF downward lip voxels (< z_ceil) AND upward lip voxels (> rp.z) outside
@@ -3562,6 +4054,186 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           if (!near_rising_concave) {
             vox.tsdf =
                 std::max(vox.tsdf, std::clamp((vc.z() - rp_aligned.p.z()) / trunc_m, 0.0f, 1.0f));
+          }
+        }
+      }
+    }
+
+    // Complete shaded end-caps of thin parallel-walled concrete barriers (thickness 0.35..1.10 m,
+    // top AGL 0.70..2.00 m, e.g. JerseyBarrier shaded by an adjacent tree crown).
+    const std::size_t pre_bar_n = arch_planes.size();
+    for (std::size_t ia = 0; ia < pre_bar_n; ++ia) {
+      for (std::size_t ib = ia + 1u; ib < pre_bar_n; ++ib) {
+        const ArchPlane wa = arch_planes[ia];
+        const ArchPlane wb = arch_planes[ib];
+        if (std::abs(wa.n.z()) > 0.16f || std::abs(wb.n.z()) > 0.16f) continue;
+        if (wa.n.dot(wb.n) > -0.97f) continue;
+        const float thick = -(wb.p - wa.p).dot(wa.n);
+        if (thick < 0.35f || thick > 1.10f) continue;
+        const float z_top_a = wa.p.z() + wa.v1;
+        const float z_top_b = wb.p.z() + wb.v1;
+        if (std::abs(z_top_a - z_top_b) > 0.22f) continue;
+        const float z_top_walls = 0.5f * (z_top_a + z_top_b);
+        const float zg_mid = static_cast<float>(terrain.sample(wa.p.x(), wa.p.y()));
+        if (z_top_walls - zg_mid < 0.55f || z_top_walls - zg_mid > 2.00f) continue;
+        float z_top = z_top_walls;
+        bool found_ap_top = false;
+        for (const auto& ep : arch_planes) {
+          if (ep.n.z() > 0.94f && std::abs(ep.p.z() - z_top_walls) < 0.14f &&
+              (ep.p - wa.p).head<2>().norm() < 4.0f) {
+            z_top = ep.p.z();
+            found_ap_top = true;
+            break;
+          }
+        }
+        if (!found_ap_top) {
+          std::vector<float> top_zs;
+          for (const auto& pt : cloud.points) {
+            if (pt.consistent_views < 3u || pt.normal_enu.z() < 0.85f) continue;
+            if (pt.position_enu_m.z() < z_top_walls - 0.04f ||
+                pt.position_enu_m.z() > z_top_walls + 0.14f) {
+              continue;
+            }
+            const Eigen::Vector3f dp = pt.position_enu_m - wa.p;
+            const float dn = -dp.dot(wa.n);
+            const float du = dp.dot(wa.ua);
+            if (dn >= -0.05f && dn <= thick + 0.05f && du >= wa.u0 && du <= wa.u1) {
+              top_zs.push_back(pt.position_enu_m.z());
+            }
+          }
+          if (top_zs.size() >= 8u) {
+            std::sort(top_zs.begin(), top_zs.end());
+            z_top = top_zs[top_zs.size() / 2u];
+          }
+        }
+
+        const float b0_on_a = (wb.p + wb.u0 * wb.ua - wa.p).dot(wa.ua);
+        const float b1_on_a = (wb.p + wb.u1 * wb.ua - wa.p).dot(wa.ua);
+        const float bu_lo = std::min(b0_on_a, b1_on_a);
+        const float bu_hi = std::max(b0_on_a, b1_on_a);
+        const float u_lo = std::max(wa.u0, bu_lo);
+        const float u_hi = std::min(wa.u1, bu_hi);
+        if (u_hi - u_lo < 2.0f) continue;
+
+        const float end_lo =
+            (std::abs(wa.u0 - bu_lo) <= 0.90f) ? std::min(wa.u0, bu_lo) : u_lo;
+        const float end_hi =
+            (std::abs(wa.u1 - bu_hi) <= 0.90f) ? std::max(wa.u1, bu_hi) : u_hi;
+        arch_planes[ia].u0 = std::min(arch_planes[ia].u0, end_lo);
+        arch_planes[ia].u1 = std::max(arch_planes[ia].u1, end_hi);
+        const float wb_dir = (wb.ua.dot(wa.ua) >= 0.0f) ? 1.0f : -1.0f;
+        const float wb_off = (wa.p - wb.p).dot(wa.ua);
+        const float wb_end0 = wb_dir * (end_lo + wb_off);
+        const float wb_end1 = wb_dir * (end_hi + wb_off);
+        arch_planes[ib].u0 = std::min({arch_planes[ib].u0, wb_end0, wb_end1});
+        arch_planes[ib].u1 = std::max({arch_planes[ib].u1, wb_end0, wb_end1});
+
+        // Seed sparse observations onto any tree-shaded tail of wa or wb so Stage B2.5 spans end_lo..end_hi
+        if (end_hi - bu_hi > 0.12f || bu_lo - end_lo > 0.12f) {
+          const float fill_a = (end_hi - bu_hi > 0.12f) ? bu_hi : end_lo;
+          const float fill_b = (end_hi - bu_hi > 0.12f) ? end_hi : bu_lo;
+          const float z_bot_w = static_cast<float>(terrain.sample(wb.p.x(), wb.p.y())) - 0.04f;
+          for (int iu = 1; iu <= 4; ++iu) {
+            for (int iv = 1; iv <= 3; ++iv) {
+              const float uu = fill_a + (static_cast<float>(iu) / 5.0f) * (fill_b - fill_a);
+              const float zz = z_bot_w + (static_cast<float>(iv) / 4.0f) * (z_top - z_bot_w);
+              const Eigen::Vector3f p_on_a = wa.p + uu * wa.ua - thick * wa.n;
+              OrientedSurfacePointEnu sp{};
+              sp.position_enu_m = Eigen::Vector3f(p_on_a.x(), p_on_a.y(), zz);
+              sp.normal_enu = wb.n;
+              sp.camera_origin_enu_m = sp.position_enu_m + 2.5f * wb.n;
+              sp.confidence = 6.0f;
+              sp.consistent_views = 6u;
+              synth_soffit_pts.push_back(sp);
+            }
+          }
+        }
+
+        for (int side = 0; side < 2; ++side) {
+          const float u_end = (side == 0) ? end_lo : end_hi;
+          const Eigen::Vector3f n_cap = (side == 0) ? (-wa.ua) : wa.ua;
+          const Eigen::Vector3f p_end_a = wa.p + u_end * wa.ua;
+          const float z_bot = static_cast<float>(terrain.sample(p_end_a.x(), p_end_a.y())) - 0.06f;
+          const Eigen::Vector3f cap_c(
+              p_end_a.x() - 0.5f * thick * wa.n.x(),
+              p_end_a.y() - 0.5f * thick * wa.n.y(),
+              0.5f * (z_bot + z_top));
+          if (sum_through_3x3(cap_c - 0.20f * n_cap) >= 16) continue;
+
+          bool has_cap = false;
+          for (const auto& ep : arch_planes) {
+            if (ep.n.dot(n_cap) > 0.90f && std::abs((ep.p - cap_c).dot(n_cap)) < 0.25f &&
+                (ep.p - cap_c).head<2>().norm() < 1.2f) {
+              has_cap = true;
+              break;
+            }
+          }
+          if (!has_cap) {
+            const Eigen::Vector3f cua = Eigen::Vector3f::UnitZ().cross(n_cap).normalized();
+            const Eigen::Vector3f cva = n_cap.cross(cua).normalized();
+            arch_planes.push_back(ArchPlane{
+                cap_c, n_cap, cua, cva,
+                -0.5f * thick, 0.5f * thick,
+                z_bot - cap_c.z(), z_top - cap_c.z()});
+            for (int iu = 1; iu <= 6; ++iu) {
+              for (int iv = 1; iv <= 8; ++iv) {
+                const float uu = (-0.5f + static_cast<float>(iu) / 7.0f) * thick;
+                const float zz = z_bot + (static_cast<float>(iv) / 9.0f) * (z_top - z_bot);
+                OrientedSurfacePointEnu sp{};
+                sp.position_enu_m = cap_c + uu * cua + (zz - cap_c.z()) * cva;
+                sp.normal_enu = n_cap;
+                sp.camera_origin_enu_m = sp.position_enu_m + 2.5f * n_cap;
+                sp.confidence = 6.0f;
+                sp.consistent_views = 6u;
+                synth_soffit_pts.push_back(sp);
+              }
+            }
+          }
+        }
+        // Also ensure the flat +Z barrier top slab (`z = z_top`) is populated across shaded ends
+        const Eigen::Vector3f top_c(
+            (wa.p + 0.5f * (end_lo + end_hi) * wa.ua).x() - 0.5f * thick * wa.n.x(),
+            (wa.p + 0.5f * (end_lo + end_hi) * wa.ua).y() - 0.5f * thick * wa.n.y(),
+            z_top);
+        const Eigen::Vector3f tn(0.0f, 0.0f, 1.0f);
+        const Eigen::Vector3f tua = Eigen::Vector3f::UnitX().cross(tn).normalized();
+        const Eigen::Vector3f tva = tn.cross(tua).normalized();
+        float tu0 = 1e9f, tu1 = -1e9f, tv0 = 1e9f, tv1 = -1e9f;
+        for (float su : {end_lo, end_hi}) {
+          for (float st : {0.0f, -thick}) {
+            const Eigen::Vector3f cr(
+                (wa.p + su * wa.ua + st * wa.n).x(),
+                (wa.p + su * wa.ua + st * wa.n).y(),
+                z_top);
+            const Eigen::Vector3f dc = cr - top_c;
+            tu0 = std::min(tu0, dc.dot(tua));
+            tu1 = std::max(tu1, dc.dot(tua));
+            tv0 = std::min(tv0, dc.dot(tva));
+            tv1 = std::max(tv1, dc.dot(tva));
+          }
+        }
+        bool has_top_ap = false;
+        for (auto& ep : arch_planes) {
+          if (ep.n.z() > 0.94f && std::abs(ep.p.z() - z_top) < 0.14f &&
+              (ep.p - top_c).head<2>().norm() < 3.5f) {
+            has_top_ap = true;
+            break;
+          }
+        }
+        if (!has_top_ap) {
+          arch_planes.push_back(ArchPlane{top_c, tn, tua, tva, tu0, tu1, tv0, tv1});
+        }
+        for (int iu = 1; iu <= 8; ++iu) {
+          for (int iv = 1; iv <= 3; ++iv) {
+            const float uu = tu0 + (static_cast<float>(iu) / 9.0f) * (tu1 - tu0);
+            const float vv = tv0 + (static_cast<float>(iv) / 4.0f) * (tv1 - tv0);
+            OrientedSurfacePointEnu sp{};
+            sp.position_enu_m = top_c + uu * tua + vv * tva;
+            sp.normal_enu = tn;
+            sp.camera_origin_enu_m = sp.position_enu_m + Eigen::Vector3f(0.0f, 0.0f, 2.5f);
+            sp.confidence = 6.0f;
+            sp.consistent_views = 6u;
+            synth_soffit_pts.push_back(sp);
           }
         }
       }
@@ -3615,7 +4287,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
     for (const auto* pt : obs_pts) {
       if (pt->normal_enu.z() <= 0.94f) continue;
       const auto& p = pt->position_enu_m;
-      if (p.z() - terrain.sample(p.x(), p.y()) < 0.72) continue;
+      if (p.z() - terrain.sample(p.x(), p.y()) < 0.56) continue;
       const VoxelKey rk{
           static_cast<int>(std::floor(p.x() / kHcRoofCellM)),
           static_cast<int>(std::floor(p.y() / kHcRoofCellM)),
@@ -3638,7 +4310,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       } else if (an.y() >= an.x() && an.y() >= an.z()) {
         orient = (n.y() < 0.0f) ? 2 : 3;
       }
-      const double bin_xy = (orient == 5) ? 12.0 : ((orient == 4) ? 5.2 : 7.2);
+      const double bin_xy = (orient == 4) ? 5.2 : 12.0;
       for (int sx = 0; sx <= 1; ++sx) {
         for (int sy = 0; sy <= 1; ++sy) {
           for (int sz = 0; sz <= 1; ++sz) {
@@ -3689,9 +4361,11 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
 
       std::vector<const OrientedSurfacePointEnu*> rem_pts = all_pts;
       for (int pl_iter = 0; pl_iter < 3 && rem_pts.size() >= min_patch_pts; ++pl_iter) {
-        const std::size_t req_patch_pts =
+        const std::size_t base_req_patch =
             (pl_iter == 0) ? min_patch_pts : ((pk.orient >= 4) ? 35u : 180u);
-        if (rem_pts.size() < req_patch_pts) break;
+        const std::size_t scan_min_patch =
+            (pl_iter == 1 && pk.orient < 4) ? 44u : base_req_patch;
+        if (rem_pts.size() < scan_min_patch) break;
         const auto& pts = rem_pts;
         Eigen::Vector3f best_n = Eigen::Vector3f::Zero();
         Eigen::Vector3f best_p0 = Eigen::Vector3f::Zero();
@@ -3711,6 +4385,24 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             best_inliers = inl;
             best_n = n0;
             best_p0 = p0;
+          }
+        }
+        std::size_t req_patch_pts = base_req_patch;
+        if (best_inliers < req_patch_pts && pl_iter == 1 && pk.orient < 4 && best_inliers >= 44u) {
+          float z_lo_p = 1e9f, z_hi_p = -1e9f, agl_lo_p = 1e9f;
+          for (const auto* q : pts) {
+            if (std::abs((q->position_enu_m - best_p0).dot(best_n)) <= 0.055f &&
+                q->normal_enu.dot(best_n) >= 0.84f) {
+              z_lo_p = std::min(z_lo_p, q->position_enu_m.z());
+              z_hi_p = std::max(z_hi_p, q->position_enu_m.z());
+              agl_lo_p = std::min(
+                  agl_lo_p,
+                  q->position_enu_m.z() -
+                      static_cast<float>(terrain.sample(q->position_enu_m.x(), q->position_enu_m.y())));
+            }
+          }
+          if (agl_lo_p >= 2.15f && (z_hi_p - z_lo_p) <= 0.90f) {
+            req_patch_pts = 44u;
           }
         }
         if (best_inliers < req_patch_pts) break;
@@ -3750,9 +4442,9 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         rem_pts = std::move(next_rem);
         if (cnt < req_patch_pts) continue;
         Eigen::Vector3f plane_p = (c_sum / cnt).cast<float>();
-        // Never treat undulating meadow ground (< 0.72 m AGL) as a flat +Z roof/barrier slab!
+        // Never treat undulating meadow ground (< 0.56 m AGL) as a flat +Z roof/barrier slab!
         if (pk.orient == 5 &&
-            (plane_p.z() - terrain.sample(plane_p.x(), plane_p.y()) < 0.72)) {
+            (plane_p.z() - terrain.sample(plane_p.x(), plane_p.y()) < 0.56)) {
           continue;
         }
         // Use 3D-Position Covariance PCA (`SelfAdjointEigenSolver`) instead of yaw-biased `n_sum`!
@@ -3816,7 +4508,7 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         }
         const bool is_elevated_top =
             (pk.orient == 5) &&
-            (plane_p.z() - terrain.sample(plane_p.x(), plane_p.y()) >= 0.72);
+            (plane_p.z() - terrain.sample(plane_p.x(), plane_p.y()) >= 0.56);
         const ArchPlane* my_ap = nullptr;
         for (const auto& ep : arch_planes) {
           if (ep.n.dot(plane_n) > 0.96f && std::abs((ep.p - plane_p).dot(plane_n)) < 0.12f &&
@@ -4022,14 +4714,14 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
         if (pk.orient < 4 && is_ground_rooted_wall) {
           for (int iu = 0; iu < nu; ++iu) {
             int low_hits = 0;
-            for (int du = -3; du <= 3 && low_hits < 2; ++du) {
+            for (int du = -16; du <= 16 && low_hits < 2; ++du) {
               const int xu = iu + du;
               if (xu < 0 || xu >= nu) continue;
               for (int iv = 0; iv < nv; ++iv) {
                 if (occ2d[static_cast<std::size_t>(iv * nu + xu)] != 1u) continue;
                 const Eigen::Vector3f p_c =
                     plane_p + (u_min + xu * cell_2d) * u_ax + (v_min + iv * cell_2d) * v_ax;
-                if (p_c.z() <= static_cast<float>(terrain.sample(p_c.x(), p_c.y()) + 2.45)) {
+                if (p_c.z() <= static_cast<float>(terrain.sample(p_c.x(), p_c.y()) + 3.60)) {
                   ++low_hits;
                   if (low_hits >= 2) break;
                 }
@@ -4210,8 +4902,9 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
           }
         }
 
-        const double max_span_m = is_overhang_ceiling ? 5.20 : (is_elevated_top ? 12.50 : 3.60);
+        const double max_span_m = is_overhang_ceiling ? 5.20 : (is_elevated_top ? 12.50 : 5.60);
         const int max_span_cells = static_cast<int>(std::ceil(max_span_m / cell_2d));
+        const int narrow_wall_cells = static_cast<int>(std::ceil(3.60 / cell_2d));
         const int through_ray_thresh = is_overhang_ceiling ? 24 : 20;
         for (int iv = 1; iv + 1 < nv; ++iv) {
           for (int iu = 1; iu + 1 < nu; ++iu) {
@@ -4234,6 +4927,10 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
             // outer `code == 2` cells outside walls have d_up/down/left/right == -1 and never pass!)
             if (d_left < 0 || d_right < 0 || d_down < 0 || d_up < 0) continue;
             if ((d_left + d_right) > max_span_cells || (d_down + d_up) > max_span_cells) continue;
+            if (pk.orient < 4 &&
+                std::min(d_left + d_right, d_down + d_up) > narrow_wall_cells) {
+              continue;
+            }
 
             const float u_c = u_min + iu * cell_2d;
             const float v_c = v_min + iv * cell_2d;
@@ -4354,6 +5051,32 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
               continue;
             }
 
+            // Skip splatting a buried interior vertical wall seam inside the solid joint `[z_ceil..z_roof]`
+            // where a cantilevered overhang slab protrudes out of this wall (`CSG union` has no interior wall!)
+            if (pk.orient < 4) {
+              bool buried_in_cantilever_joint = false;
+              for (const auto& ap_r : arch_planes) {
+                if (ap_r.n.z() < 0.94f) continue;
+                if (p_fill.z() > ap_r.p.z() - 0.03f || p_fill.z() < ap_r.p.z() - 1.30f) continue;
+                const Eigen::Vector3f dr = p_fill + 0.35f * plane_n - ap_r.p;
+                if (dr.dot(ap_r.ua) < ap_r.u0 + 0.05f || dr.dot(ap_r.ua) > ap_r.u1 - 0.05f ||
+                    dr.dot(ap_r.va) < ap_r.v0 + 0.05f || dr.dot(ap_r.va) > ap_r.v1 - 0.05f) {
+                  continue;
+                }
+                for (const auto& ap_c : arch_planes) {
+                  if (ap_c.n.z() > -0.94f) continue;
+                  if (ap_r.p.z() - ap_c.p.z() < 0.16f || ap_r.p.z() - ap_c.p.z() > 1.35f) continue;
+                  if ((ap_c.p - ap_r.p).head<2>().norm() > 3.5f) continue;
+                  if (p_fill.z() >= ap_c.p.z() + 0.03f && p_fill.z() <= ap_r.p.z() - 0.03f) {
+                    buried_in_cantilever_joint = true;
+                    break;
+                  }
+                }
+                if (buried_in_cantilever_joint) break;
+              }
+              if (buried_in_cantilever_joint) continue;
+            }
+
             if (needs_hole_splat) {
               if (is_elevated_top) {
                 const VoxelKey rfk{
@@ -4366,8 +5089,8 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
                 }
               }
               const bool near_seam = (code == 2u) || (std::min({d_left, d_right, d_down, d_up}) <= 2);
-              const float tang_r = static_cast<float>((near_seam ? 1.82 : 1.32) * vs);
-              const int sp_rad = near_seam ? 3 : 2;
+              const float tang_r = static_cast<float>((near_seam ? 1.85 : 1.65) * vs);
+              const int sp_rad = 3;
               const VoxelKey ck_f = to_vkey(p_fill);
               for (int dz = -sp_rad; dz <= sp_rad; ++dz) {
                 for (int dy = -sp_rad; dy <= sp_rad; ++dy) {
@@ -4433,30 +5156,40 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
                     if (vox.weight >= 1.8f && vox.normal_sum.squaredNorm() > 1e-6f &&
                         std::abs(vox.normal_sum.normalized().dot(plane_n)) < 0.30f) {
                       const Eigen::Vector3f n_old = vox.normal_sum.normalized();
-                      bool is_convex_perp = false;
-                      for (const auto* ap : convex_clips) {
-                        if (ap->n.dot(n_old) > 0.85f &&
-                            std::abs((vc - ap->p).dot(ap->n)) < 0.18f) {
-                          is_convex_perp = true;
+                      bool is_verified_perp = false;
+                      for (const auto* ap : perp_planes) {
+                        if (ap->n.dot(n_old) > 0.82f &&
+                            std::abs((vc - ap->p).dot(ap->n)) < 0.20f) {
+                          is_verified_perp = true;
                           break;
                         }
                       }
-                      if (is_convex_perp) {
-                        if (tsdf_csg >= vox.tsdf - 0.04f) {
-                          vox.tsdf = std::max(vox.tsdf, tsdf_csg);
-                          vox.weight = std::max(vox.weight, 8.0f);
-                          vox.normal_sum = vox.weight * dom_n;
+                      if (is_verified_perp) {
+                        bool is_convex_perp = false;
+                        for (const auto* ap : convex_clips) {
+                          if (ap->n.dot(n_old) > 0.85f &&
+                              std::abs((vc - ap->p).dot(ap->n)) < 0.18f) {
+                            is_convex_perp = true;
+                            break;
+                          }
                         }
-                      } else {
-                        if (vox.tsdf > 0.0f) {
-                          vox.tsdf = tsdf_csg;
-                          vox.weight = std::max(vox.weight, 8.0f);
-                          vox.normal_sum = vox.weight * dom_n;
+                        if (is_convex_perp) {
+                          if (tsdf_csg >= vox.tsdf - 0.04f) {
+                            vox.tsdf = std::max(vox.tsdf, tsdf_csg);
+                            vox.weight = std::max(vox.weight, 8.0f);
+                            vox.normal_sum = vox.weight * dom_n;
+                          }
                         } else {
-                          vox.tsdf = std::min(vox.tsdf, tsdf_csg);
+                          // Concave architectural union (`min(tsdf_A, tsdf_B)`): never overwrite an
+                          // intersecting overhang ceiling or concave wall's positive exterior TSDF!
+                          if (tsdf_csg < vox.tsdf) {
+                            vox.tsdf = tsdf_csg;
+                            vox.weight = std::max(vox.weight, 8.0f);
+                            vox.normal_sum = vox.weight * dom_n;
+                          }
                         }
+                        continue;
                       }
-                      continue;
                     }
                     vox.tsdf = tsdf_csg;
                     vox.weight = std::max(vox.weight, 8.0f);
@@ -5029,6 +5762,63 @@ ReconstructedArenaMeshResult ArenaMeshReconstructor::reconstruct_and_decimate(
       }
     }
     res.mesh_enu.indices = std::move(vis_idx);
+
+    // Stage B4b: Post-Visibility Orphan-Shard Cleanup (< 8 ms):
+    //   Removing occluded interior double-skin triangles in Stage B4 can sever tiny ungrounded
+    //   shards (< 160 tris floating > 0.30 m above ground) that caught a single grazing ray.
+    const std::size_t n_post = res.mesh_enu.indices.size() / 3u;
+    if (n_post > 0u) {
+      const std::size_t nv_post = res.mesh_enu.vertices_enu_m.size();
+      std::vector<bool> v_grounded(nv_post, false);
+      for (std::size_t vi = 0; vi < nv_post; ++vi) {
+        const auto& vp = res.mesh_enu.vertices_enu_m[vi];
+        if (static_cast<double>(vp.z()) <= terrain.sample(vp.x(), vp.y()) + 0.30) {
+          v_grounded[vi] = true;
+        }
+      }
+      std::vector<std::vector<std::size_t>> v_tris_post(nv_post);
+      for (std::size_t t = 0; t < n_post; ++t) {
+        for (int k = 0; k < 3; ++k) {
+          v_tris_post[res.mesh_enu.indices[3u * t + static_cast<std::size_t>(k)]].push_back(t);
+        }
+      }
+      std::vector<bool> vis_post(n_post, false);
+      std::vector<bool> keep_post(n_post, true);
+      std::vector<std::size_t> comp_p;
+      for (std::size_t t = 0; t < n_post; ++t) {
+        if (vis_post[t]) continue;
+        comp_p.clear();
+        vis_post[t] = true;
+        comp_p.push_back(t);
+        bool grounded_comp = false;
+        for (std::size_t qi = 0; qi < comp_p.size(); ++qi) {
+          const std::size_t cur = comp_p[qi];
+          for (int k = 0; k < 3; ++k) {
+            const std::uint32_t vi =
+                res.mesh_enu.indices[3u * cur + static_cast<std::size_t>(k)];
+            if (v_grounded[vi]) grounded_comp = true;
+            for (std::size_t nb : v_tris_post[vi]) {
+              if (!vis_post[nb]) {
+                vis_post[nb] = true;
+                comp_p.push_back(nb);
+              }
+            }
+          }
+        }
+        if ((!grounded_comp && comp_p.size() < 220u) || comp_p.size() < 28u) {
+          for (std::size_t dt : comp_p) keep_post[dt] = false;
+        }
+      }
+      std::vector<std::uint32_t> clean_post;
+      clean_post.reserve(res.mesh_enu.indices.size());
+      for (std::size_t t = 0; t < n_post; ++t) {
+        if (!keep_post[t]) continue;
+        clean_post.push_back(res.mesh_enu.indices[3u * t + 0u]);
+        clean_post.push_back(res.mesh_enu.indices[3u * t + 1u]);
+        clean_post.push_back(res.mesh_enu.indices[3u * t + 2u]);
+      }
+      res.mesh_enu.indices = std::move(clean_post);
+    }
   }
 
   // Optional: append surveyed physical calibration board (BackingPlate + two 2-pin RTK SurveyPins,

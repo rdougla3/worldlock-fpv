@@ -349,6 +349,12 @@ MeshAccuracyReport MeshAccuracyEvaluator::evaluate_against_compound_gt(
 
   // 2. Sample area-weighted points across Scanned obstacle triangles -> GT (Precision & Bidirectional Hausdorff!)
   std::vector<double> obs_scan_to_gt_cm;
+  struct GhostDiag {
+    double d_cm = 0.0;
+    Eigen::Vector3f p = Eigen::Vector3f::Zero();
+  };
+  std::vector<GhostDiag> worst_ghosts;
+  const bool dbg_ghosts = (std::getenv("AR_FPV_DEBUG_AVOID") != nullptr);
   for (std::size_t t = 0; t < rep.scanned_triangles; ++t) {
     const Eigen::Vector3f& a = scanned_mesh_enu.vertices_enu_m[scanned_mesh_enu.indices[3u * t + 0u]];
     const Eigen::Vector3f& b = scanned_mesh_enu.vertices_enu_m[scanned_mesh_enu.indices[3u * t + 1u]];
@@ -369,7 +375,23 @@ MeshAccuracyReport MeshAccuracyEvaluator::evaluate_against_compound_gt(
       if (p.z() < CompoundUrbanParkSimulator::terrain_height_enu(p.x(), p.y()) + 0.30) continue;
       const double d_cm = static_cast<double>(gt_bvh.nearest_surface_distance_m(p)) * 100.0;
       obs_scan_to_gt_cm.push_back(d_cm);
+      if (dbg_ghosts && d_cm > 3.0) {
+        worst_ghosts.push_back(GhostDiag{d_cm, p});
+      }
     }
+  }
+  if (dbg_ghosts && !worst_ghosts.empty()) {
+    std::sort(worst_ghosts.begin(), worst_ghosts.end(), [](const GhostDiag& x, const GhostDiag& y) {
+      return x.d_cm > y.d_cm;
+    });
+    std::printf("    [EvalGhosts] total_over_3cm=%zu / %zu:\n", worst_ghosts.size(), obs_scan_to_gt_cm.size());
+    for (std::size_t gi = 0; gi < std::min<std::size_t>(16u, worst_ghosts.size()); ++gi) {
+      const std::size_t idx = (gi * (worst_ghosts.size() - 1u)) / std::max<std::size_t>(1u, std::min<std::size_t>(15u, worst_ghosts.size() - 1u));
+      const auto& g = worst_ghosts[idx];
+      std::printf("      ghost[%zu/%zu]: d=%.2f cm at (%.2f, %.2f, %.2f)\n",
+                  idx, worst_ghosts.size(), g.d_cm, g.p.x(), g.p.y(), g.p.z());
+    }
+    std::fflush(stdout);
   }
 
   // Compute completeness (recall) and ghost-free precision before sorting

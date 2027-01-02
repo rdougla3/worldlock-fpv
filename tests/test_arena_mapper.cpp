@@ -75,6 +75,7 @@ void test_end_to_end_single_cam_sfm_glb_and_vulkan_render() {
   const auto mission = MappingFlightPlanner::plan_mission(gt.geofence, pcfg);
   CHECK(mission.valid);
   CHECK(mission.geofence_violation_samples == 0u);
+  CHECK(mission.velocity_outside_fov_samples == 0u);
   CHECK(mission.total_duration_s <= 480.0);
   CHECK(mission.peak_omega_deg_s <= 65.0);
   CHECK(mission.estimated_remaining_soc_pct >= 20.0);
